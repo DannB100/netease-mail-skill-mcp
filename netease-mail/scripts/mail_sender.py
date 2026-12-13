@@ -114,7 +114,9 @@ def ticket_path(message, token):
 
 
 def preview(message):
-    token = secrets.token_hex(24)
+    # Bind issuance time to the random token and draft digest. Windows file
+    # timestamps may be slightly ahead of time.time() on a fresh write.
+    token = f"{int(time.time() * 1000):012x}" + secrets.token_hex(18)
     path = ticket_path(message, token)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,10 +138,10 @@ def consume(message, confirmation):
         raise MailError(INVALID)
     path = ticket_path(message, confirmation)
     try:
-        created = path.stat().st_mtime
         path.unlink()  # Only one caller can claim a preview, even across processes.
     except OSError:
         raise MailError(INVALID) from None
+    created = int(confirmation[:12], 16) / 1000
     if not 0 <= time.time() - created < TTL:
         raise MailError(INVALID)
     return created + TTL

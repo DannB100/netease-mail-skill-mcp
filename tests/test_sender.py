@@ -148,7 +148,19 @@ class SenderTests(unittest.TestCase):
 
     def test_quit_failure_after_success(self):
         self.smtp.quit.side_effect = smtplib.SMTPServerDisconnected()
-        self.assertTrue(mail_server.send_mail(**self.fields, confirmation=self.preview())["accepted"])
+        result = mail_server.send_mail(**self.fields, confirmation=self.preview())
+        self.assertTrue(result.get("accepted"), result)
+
+    def test_ticket_age_independent_of_filesystem_clock(self):
+        preview = mail_server.preview_mail(**self.fields)
+        token = preview["confirmation"]
+        path = sender.ticket_path(preview["preview"], token)
+        now = sender.time.time()
+        with patch.object(sender.time, "time", return_value=now):
+            os.utime(path, (now + 0.02, now + 0.02))
+            result = mail_server.send_mail(**self.fields, confirmation=token)
+        self.assertTrue(result.get("accepted"), result)
+        self.smtp.data.assert_called_once()
 
     def test_opt_in_mcp(self):
         async def exercise():
