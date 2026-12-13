@@ -1,4 +1,4 @@
 interface:
   display_name: "网易邮箱"
-  short_description: "查询网易和上海海事大学学生邮箱，批量阅读、提取待办或用校园邮箱发信"
+  short_description: "查询网易个人、VIP、企业和校园邮箱，批量阅读、回复和发送附件"
   default_prompt: "用 $netease-mail 汇总今天的未读邮件，并列出需要我回复的事项。"

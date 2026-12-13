@@ -1,18 +1,38 @@
 # 网易邮箱助手
 
-让智能体查询、批量阅读和汇总网易个人邮箱与上海海事大学学生邮箱，还能用学生邮箱发信、回复原邮件和发送指定附件。支持 Windows 上的 Codex Skill 及本地 stdio MCP，两种入口共用一份凭据。默认查询收件箱，按需访问已发送或其他文件夹。
+Windows 上的网易邮箱 Skill 和本地 stdio MCP。用同一套工具查收邮件、批量阅读、回复、抄送、密送和发送附件。支持保存多个账号，一次操作使用一个默认账号。独立项目，与网易及相关学校无官方隶属关系。
 
-支持网易个人邮箱（163.com、126.com、yeah.net、vip.163.com、vip.126.com、188.com）和上海海事大学学生邮箱（stu.shmtu.edu.cn）。每个 Windows 用户可配置一个账号。暂未支持其他自定义域名、收信读取附件内容和全文搜索。
+> 发信需要本人在本机窗口逐次确认。MCP 默认仅提供读信工具。账号须已开启 IMAP，发信还需要 SMTP 权限。暂不读取收到的附件内容，也不提供正文全文搜索。
+
+[安全与隐私](SECURITY.md) · [参与开发](CONTRIBUTING.md)
+
+## 支持的账号
+
+| 邮箱类型 | 窗口中的选择 | IMAP（TLS 993） | SMTP（TLS） |
+| --- | --- | --- | --- |
+| 163、126、yeah.net 个人邮箱 | 自动识别 | imap.邮箱域名 | smtp.邮箱域名 · 465 |
+| vip.163.com、vip.126.com、188.com | 自动识别 | imap.邮箱域名 | smtp.邮箱域名 · 465 |
+| 旧后缀 vip.188.com（兼容尝试） | 自动识别 | imap.188.com | smtp.188.com · 465 |
+| 上海海事大学学生邮箱 | 自动识别 | imaphz.qiye.163.com | smtphz.qiye.163.com · 994 |
+| 网易企业 / 高校 · 通用 | qiye | imap.qiye.163.com | smtp.qiye.163.com · 994 |
+| 网易企业 / 高校 · 杭州 | qiye-hz | imaphz.qiye.163.com | smtphz.qiye.163.com · 994 |
+| 网易企业 · 海外 | qiye-hw | hwimap.qiye.163.com | hwsmtp.qiye.163.com · 994 |
+| 网易免费企业邮 · 域名邮 | ym | imap.ym.163.com | smtp.ym.163.com · 994 |
+
+自定义域名请按网页版「客户端设置」显示的收发信地址手动选择匹配项。窗口显示中文名称，表中英文标识供维护者核对。工具不会根据企业域名拼接主机、跨服务器重试密码或关闭证书校验。若组织使用其他服务器、专有登录或禁用客户端访问，当前无法直接连接。旧后缀 vip.188.com 沿用 188 服务地址，尚未用该类真实账号登录验证。
+
+可参阅[网易个人邮箱帮助](https://help.mail.yeah.net/searchFAQ.do?m=search&word=SMTP)、[网易 VIP 的 IMAP 参数](https://help.vip.188.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac205fa9c38aad06acb)和[企业邮参数参考](https://www.163email.com.cn/help/343)。实际权限由对应邮箱服务决定。
 
 ## 快速开始
 
 使用 Windows 和带 Tk、pip 的 Python 3.11 或更新版本，推荐 Python 3.12。请先完整解压下载的项目。
 
 1. 双击 **[安装或更新技能.cmd](安装或更新技能.cmd)**。它会为当前用户安装 IMAPClient 和 pywin32，复制技能到 `%CODEX_HOME%\skills\netease-mail`。未设置 CODEX_HOME 时使用 `%USERPROFILE%\.codex`。更新时会将即将被覆盖的文件备份到同一 Codex 目录下的 `backups\netease-mail`，保留其他文件和账号配置。
-2. 在相应的邮箱网页版开启 IMAP，并生成客户端授权密码。
+2. 在邮箱网页版开启 IMAP 和需要使用的 SMTP 服务，并生成客户端授权密码。
+   - **网易企业邮或高校自定义域名**。在客户端设置页核对服务器地址，使用上表中的相应预设。
    - **上海海事大学学生邮箱**。从[学校邮箱入口](https://mail.stu.shmtu.edu.cn/)登录，在「设置 → 客户端设置」中查看 IMAP 和客户端授权密码选项。填写完整的 `学号@stu.shmtu.edu.cn` 后，配置窗口会显示 `imaphz.qiye.163.com`、SSL/TLS 和端口 993。请核对与学校页面提供的参数一致后再验证。
    - **网易个人邮箱**。在[网易邮箱网页版](https://mail.163.com/)的「设置 → POP3/SMTP/IMAP」中开启 IMAP/SMTP，按提示获取授权码。已开通服务时可选「新增授权密码」。可参考[授权码操作说明](https://consumer.huawei.com/cn/support/content/zh-cn00406699/)。
-3. 双击 **[配置网易邮箱.cmd](配置网易邮箱.cmd)**，输入完整邮箱地址和客户端授权码，点击「验证并保存」。验证失败会保留原账号。已有配置可直接点击「测试已保存账号」。
+3. 双击 **[配置网易邮箱.cmd](配置网易邮箱.cmd)**，输入完整邮箱地址，选择服务区，核对加密服务器后填写客户端授权码，点击「添加 / 验证并保存」。通过 IMAP 验证后，新账号会成为默认账号。已有账号可选中后点击「测试已保存账号」或「设为默认账号」。删除默认账号后须手动选择另一个。旧版凭据仍可使用。
 4. 在 Codex 新对话里试试下面的指令。如果看不到技能，重启 Codex。
 
 > 用 $netease-mail 汇总今天的未读邮件，列出发件人、待办和截止日期。没有写明截止日期的请注明。
@@ -25,9 +45,9 @@
 
 ## 权限与隐私
 
-- IMAP 使用固定服务器、TLS 993 和[网易要求的 IMAP ID](https://help.mail.yeah.net/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2eda07326646e6eb0)。工具仅使用 EXAMINE 打开文件夹，通过 [BODY.PEEK](https://www.rfc-editor.org/rfc/rfc9051.html#section-6.4.5) 读信以保留未读状态。没有删除、移动或标记工具。校园邮箱发信单独使用 SMTP。
+- IMAP 使用固定服务器、TLS 993 和[网易要求的 IMAP ID](https://help.mail.yeah.net/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2eda07326646e6eb0)。工具仅使用 EXAMINE 打开文件夹，通过 [BODY.PEEK](https://www.rfc-editor.org/rfc/rfc9051.html#section-6.4.5) 读信以保留未读状态。没有删除、移动或标记工具。各类邮箱都使用 SMTP 发信。
 - 先读取邮件头与 [MIME 结构](https://www.rfc-editor.org/rfc/rfc3501.html#section-7.4.2)，再按需取纯文本或 HTML 正文。根据服务器提供的结构跳过附件，不加载外部图片，不执行 HTML 中的脚本。附件名最多返回 50 个。邮件内容和文件名都应视为外部数据。
-- 授权码无需写入源码、MCP 配置或聊天。它保存在当前用户的 Windows 凭据管理器中，目标名称为 `netease-mail/imap/v1`。[同一用户会话下的其他程序也可能访问凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。校园授权密码可能同时允许收信与发信。
+- 授权码无需写入源码、MCP 配置或聊天。它保存在当前用户的 Windows 凭据管理器中，使用 `netease-mail/imap/v1` 及其子项。[同一用户会话下的其他程序也可能访问凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。客户端授权密码可能同时允许收信与发信。
 - 返回的邮件数据会进入智能体上下文。请仅接入可信的客户端，按需授权查信。停止使用时，可在配置窗口删除本地凭据，并到网易网页版撤销对应授权码。
 
 ## MCP 接入
@@ -63,13 +83,17 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | search_mail | search | 按文件夹、收件日期、未读、标星、发件人、收件人或主题筛选邮件头 |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
-| check_smtp | check-smtp | 验证校园 SMTP 登录，不发信 |
+| check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
 
-## 从校园邮箱发信
+## 从默认账号发信
 
-学校邮箱需启用 SMTP。使用同一份已保存的客户端授权密码，固定连接 `smtphz.qiye.163.com:994`，启用 SSL/TLS 和证书校验。配置窗口验证的是 IMAP，可另用 check-smtp 验证发信权限。
+所有受支持的邮箱都使用同一套发信流程。配置窗口验证 IMAP，check-smtp 单独检查 SMTP 登录，不发信。切换账号或服务区后，请重新搜索和预览。旧预览不能用于其他发件人或其他 SMTP 服务器。
+
+- 全局只读模式可在启动 CLI 或 MCP 的环境中设置 `NETEASE_MAIL_READ_ONLY=1`。开启后禁止 SMTP 登录、发信预览与提交，同时传入 `--enable-send` 会返回配置错误。此选项对继承该环境变量的工具进程生效。
+- 每次提交前会在 Windows 桌面显示发件人、服务器、收件人、抄送、密送、主题、正文和附件摘要。只有本人核对后点击「确认发送」才会连接 SMTP。窗口不可用、取消、关闭或超时都会停止提交，须重新预览。远程无桌面环境可使用只读模式。
+- 预览令牌用于校验内容一致性。不要授权智能体操作确认窗口，也不要在命令行参数中放入授权码、正文或附件内容。
 
 MCP 默认只注册前五项只读工具。需要后三项时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
 
@@ -95,7 +119,7 @@ $draft | python -X utf8 $cli send --confirm $result.confirmation
 - to 必填，可选 cc 和 bcc，均为不带显示名的邮箱地址数组，合计最多 20 人。密送仅放在 SMTP 信封中。主题最多 200 字符，纯文本正文最多 50000 字符。不会主动向已发送文件夹写入副本。
 - 每封邮件最多 5 个附件，原始文件合计不超过 10 MiB，文件名不得重复。允许 txt、md、csv、pdf、doc、docx、xls、xlsx、ppt、pptx、rtf、odt、ods、odp、png、jpg、jpeg、gif、webp、zip。工具会检查路径、链接、隐藏属性、常见密钥和可执行文件特征。请自行核对文档内容，尤其是带宏的文件。
 - ZIP 仅支持未加密的存储或 Deflate 格式，最多 200 项，解压后合计不超过 50 MiB。内部文件须符合相同的扩展名限制，禁止嵌套 ZIP。工具在内存中检查条目，不解压到磁盘。
-- 预览返回每个附件的 `name`、`size`、`content_type` 和 `sha256`，并在 `%LOCALAPPDATA%\netease-mail\previews` 创建以摘要命名的空文件，绑定发件账号、地址、主题、正文及全部附件摘要，10 分钟内可用一次。附件增删、顺序调整或文件内容变化都须重新预览。发送时校验确认标识并直接传输内存中已核对的同一份字节。预览标识仅防止内容变化和重复提交，用户授权由调用方核实。
+- 预览返回每个附件的 `name`、`size`、`content_type` 和 `sha256`，并在 `%LOCALAPPDATA%\netease-mail\previews` 创建以摘要命名的空文件，绑定发件账号、地址、主题、正文及全部附件摘要，10 分钟内可用一次。附件增删、顺序调整或文件内容变化都须重新预览。发送时校验确认标识并直接传输内存中已核对的同一份字节。预览标识仅防止内容变化和重复提交，提交时另需本机人工确认。
 - 任一收件人被服务器拒绝就中止整封提交。accepted 代表服务器接受，实际投递需另行核实。连接中断且结果未知时不要自动重发，先按 Message-ID 核实。
 
 ## 回复原邮件
@@ -146,4 +170,4 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 ~~~
 
-连接超时时请检查网络或代理能否访问 TCP 993。登录失败时请检查账号、IMAP 服务开关和客户端授权码。文件夹名称或标识失效时，请重新列出文件夹并搜索。
+连接超时时请检查网络或代理能否访问 TCP 993 和对应 SMTP 端口。登录失败时请检查账号、IMAP 服务开关和客户端授权码。文件夹名称或标识失效时，请重新列出文件夹并搜索。

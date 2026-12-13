@@ -1,4 +1,4 @@
-"""TLS-only student SMTP with single-use previews, verified attachments and explicit envelopes."""
+"""TLS-only NetEase SMTP with single-use previews, verified attachments and explicit envelopes."""
 
 import hashlib
 import json
@@ -15,38 +15,17 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 import mail_attachments
+from mail_approval import approve
+from mail_providers import address, resolve
 from mail_reader import MailError
 
-STUDENT_DOMAIN = "stu.shmtu.edu.cn"
-SMTP_HOST = "smtphz.qiye.163.com"
-SMTP_PORT = 994
 TTL = 600
 INVALID = "预览已过期、已使用或内容发生变化，请重新预览。"
 
 
-def address(value):
-    if isinstance(value, str) and len(value) <= 254:
-        local, _, domain = value.partition("@")
-        if (
-            re.fullmatch(r"[a-zA-Z0-9_+.-]{1,64}", local)
-            and not local.startswith(".")
-            and not local.endswith(".")
-            and ".." not in local
-            and "." in domain
-            and all(
-                re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part)
-                for part in domain.split(".")
-            )
-        ):
-            return local + "@" + domain.lower()
-    raise MailError("请逐项提供完整的邮箱地址，不含显示名、逗号或换行。")
-
-
-def student(sender):
-    sender = address(sender)
-    if sender.split("@")[1] != STUDENT_DOMAIN:
-        raise MailError("当前仅支持上海海事大学学生邮箱发信。")
-    return sender
+def require_sending():
+    if os.environ.get("NETEASE_MAIL_READ_ONLY", "").strip().casefold() not in ("", "0", "false", "off"):
+        raise MailError("已启用全局只读模式，不允许 SMTP 或发信预览。")
 
 
 def validate_fields(
@@ -74,7 +53,17 @@ def validate_fields(
 
 
 def prepare(
-    sender, to, subject, body, cc=None, bcc=None, attachments=None, *, root=None, require_root=False
+    sender,
+    to,
+    subject,
+    body,
+    cc=None,
+    bcc=None,
+    attachments=None,
+    *,
+    root=None,
+    require_root=False,
+    profile="auto",
 ):
     to, cc, bcc, items = validate_fields(
         to,
@@ -86,10 +75,12 @@ def prepare(
         root=root,
         require_root=require_root,
     )
-    sender = student(sender)
+    sender = address(sender)
+    service = resolve(sender, profile)
     metas, payloads = mail_attachments.load(items, root, require_root)
     message = {
         "sender": sender,
+        "smtp": f"{service.smtp_host}:{service.smtp_port}",
         "to": to,
         "cc": cc,
         "bcc": bcc,
@@ -145,12 +136,13 @@ def consume(message, confirmation):
         raise MailError(INVALID)
     path = ticket_path(message, confirmation)
     try:
-        age = time.time() - path.stat().st_mtime
+        created = path.stat().st_mtime
         path.unlink()  # Only one caller can claim a preview, even across processes.
     except OSError:
         raise MailError(INVALID) from None
-    if not 0 <= age < TTL:
+    if not 0 <= time.time() - created < TTL:
         raise MailError(INVALID)
+    return created + TTL
 
 
 def encode(message, payloads=()):
@@ -164,7 +156,7 @@ def encode(message, payloads=()):
         msg["Cc"] = ", ".join(message["cc"])
     msg["Subject"] = message["subject"]
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid(domain=STUDENT_DOMAIN)
+    msg["Message-ID"] = make_msgid(domain=message["sender"].split("@")[1])
     if reply := message.get("reply"):
         msg["In-Reply-To"] = reply["in_reply_to"]
         msg["References"] = " ".join(reply["references"])
@@ -182,22 +174,31 @@ def encode(message, payloads=()):
 
 
 def submit(account, message=None, confirmation=None, payloads=()):
+    require_sending()
     sender, code = account
-    sender = student(sender)
+    sender = address(sender)
+    service = resolve(sender, getattr(account, "profile", "auto"))
     if not re.fullmatch(r"[!-~]{1,256}", code):
         raise MailError("请检查本机客户端授权密码。")
     if message is not None:
-        if message["sender"] != sender:
+        if (
+            message["sender"] != sender
+            or message.get("smtp") != f"{service.smtp_host}:{service.smtp_port}"
+        ):
             raise MailError(INVALID)
         wire, mid = encode(message, payloads)
-        consume(message, confirmation)
+        expires_at = consume(message, confirmation)
+        if not approve(message, expires_at) or time.time() >= expires_at:
+            raise MailError("未获本机确认或预览已过期，未发送。请重新预览。")
     smtp = None
     transmitting = False
     try:
-        smtp = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ssl.create_default_context(), timeout=30)
+        smtp = smtplib.SMTP_SSL(
+            service.smtp_host, service.smtp_port, context=ssl.create_default_context(), timeout=30
+        )
         smtp.login(sender, code)
         if message is None:
-            return {"connected": True, "host": SMTP_HOST, "port": SMTP_PORT}
+            return {"connected": True, "host": service.smtp_host, "port": service.smtp_port}
         recipients = message["to"] + message["cc"] + message["bcc"]
         if smtp.mail(sender)[0] != 250:
             raise MailError("SMTP 拒绝发件人，未发送。")
@@ -214,7 +215,7 @@ def submit(account, message=None, confirmation=None, payloads=()):
             "attachment_count": len(payloads),
         }
     except smtplib.SMTPAuthenticationError:
-        raise MailError("SMTP 登录失败，请检查客户端授权密码和学校邮箱 SMTP 权限。") from None
+        raise MailError("SMTP 登录失败，请检查客户端授权密码、邮箱服务区和 SMTP 权限。") from None
     except smtplib.SMTPDataError:
         raise MailError("SMTP 拒绝接收邮件内容，未发送。") from None
     except OSError:

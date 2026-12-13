@@ -44,6 +44,7 @@ class SenderTests(unittest.TestCase):
         self.login = self.enterContext(
             patch.object(mail, "credentials", return_value=("student@stu.shmtu.edu.cn", "test-only"))
         )
+        self.approve = self.enterContext(patch.object(sender, "approve", return_value=True))
         self.connect = self.enterContext(patch.object(smtplib, "SMTP_SSL"))
         self.smtp = self.connect.return_value
         self.smtp.mail.return_value = self.smtp.rcpt.return_value = self.smtp.data.return_value = (
@@ -120,7 +121,7 @@ class SenderTests(unittest.TestCase):
             {"to": ["x@localhost"]},
         ):
             self.assertFalse(mail_server.preview_mail(**(self.fields | change))["ok"])
-        self.login.return_value = ("student@163.com", "test-only")
+        self.login.return_value = ("student@example.org", "test-only")
         self.assertFalse(mail_server.check_smtp()["ok"])
         self.connect.assert_not_called()
 
@@ -480,7 +481,7 @@ class SenderTests(unittest.TestCase):
                 "sys.argv = ['mail_server.py', '--enable-send', '--attachment-dir', sys.argv[1]]",
                 (
                     "with patch.object(netease, 'credentials', return_value=('student@stu.shmtu.edu.cn', 'mock-only')), "
-                    "patch.object(smtplib, 'SMTP_SSL', return_value=smtp):"
+                    "patch.object(netease.mail_sender, 'approve', return_value=True), patch.object(smtplib, 'SMTP_SSL', return_value=smtp):"
                 ),
                 f"    runpy.run_path({str(SCRIPTS / 'mail_server.py')!r}, run_name='__main__')",
             )

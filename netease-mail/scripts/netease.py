@@ -1,4 +1,4 @@
-"""Read-only IMAP and explicit student SMTP operations."""
+"""NetEase IMAP and approved SMTP operations."""
 
 import argparse
 import hashlib
@@ -9,9 +9,10 @@ import ssl
 import sys
 from contextlib import contextmanager
 
+import mail_accounts
+import mail_providers
 import mail_sender
-import pywintypes
-import win32cred
+import win32cred  # noqa: F401 - setup compatibility
 from imapclient.imap_utf7 import decode as decode_folder
 from imapclient.imap_utf7 import encode as encode_folder
 from imapclient.response_parser import parse_response
@@ -28,55 +29,40 @@ from mail_reader import (
 
 TARGET = "netease-mail/imap/v1"
 IMAP_PORT = 993
-STUDENT_DOMAIN = mail_sender.STUDENT_DOMAIN
-HOSTS = {
-    d: "imap." + d for d in ("163.com", "126.com", "yeah.net", "vip.163.com", "vip.126.com", "188.com")
-}
-HOSTS[STUDENT_DOMAIN] = "imaphz.qiye.163.com"
+STUDENT_DOMAIN = mail_providers.STUDENT_DOMAIN
 
 
-def host_for(address):
-    local, _, domain = address.rpartition("@")
-    if not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,64}", local) or domain.lower() not in HOSTS:
-        raise MailError("请填写完整的网易个人邮箱或上海海事大学学生邮箱地址（@stu.shmtu.edu.cn）。")
-    return HOSTS[domain.lower()]
+def host_for(address, profile="auto"):
+    return mail_providers.resolve(address, profile).imap_host
 
 
 def credentials():
-    try:
-        entry = win32cred.CredRead(TARGET, win32cred.CRED_TYPE_GENERIC)
-        return entry["UserName"], entry["CredentialBlob"].decode("utf-16-le")
-    except pywintypes.error as exc:
-        if exc.winerror == 1168:
-            raise MailError(
-                "尚未配置网易邮箱。请在本机运行 scripts/setup_mail.pyw，授权码不要发到聊天中。"
-            ) from None
-        raise MailError("无法访问当前用户的 Windows 凭据管理器。") from None
-    except (KeyError, UnicodeError):
-        raise MailError("本地凭据格式异常，请重新配置。") from None
+    return mail_accounts.credentials(TARGET)
 
 
 @contextmanager
 def connection(account=None):
-    address, code = account or credentials()
-    host = host_for(address)
+    account = account or credentials()
+    address, code = account
+    service = mail_providers.resolve(address, getattr(account, "profile", "auto"))
+    host = service.imap_host
     if not re.fullmatch(r"[!-~]{1,256}", code):
         raise MailError("请使用网易客户端授权码，检查是否包含空格。")
     try:
         with imaplib.IMAP4_SSL(
-            host, IMAP_PORT, ssl_context=ssl.create_default_context(), timeout=30
+            host, service.imap_port, ssl_context=ssl.create_default_context(), timeout=30
         ) as client:
             try:
                 client.login(address, code)
             except imaplib.IMAP4.abort:
                 raise
             except imaplib.IMAP4.error:
-                if host == HOSTS[STUDENT_DOMAIN]:
+                if address.lower().endswith("@" + STUDENT_DOMAIN):
                     raise MailError(
                         "学生邮箱登录失败。请使用完整地址，并在网页版「设置 → 客户端设置」"
                         "确认 IMAP 已开启，使用新生成的客户端授权密码。"
                     ) from None
-                raise MailError("登录失败，请检查邮箱地址、客户端授权码和 IMAP 服务。") from None
+                raise MailError("登录失败，请检查邮箱地址、客户端授权码、服务区及 IMAP 权限。") from None
             checked(
                 client.xatom("ID", '("name" "netease-mail" "version" "1.1" "os" "Windows")'),
                 "服务器未接受 IMAP ID。",
@@ -122,6 +108,7 @@ def list_folders():
 @contextmanager
 def inbox(account=None, folder="INBOX"):
     mailbox = mailbox_name(folder)
+    account = account or credentials()
     with connection(account) as (client, address):
         info = checked(
             client.select(mailbox, readonly=True),
@@ -133,6 +120,9 @@ def inbox(account=None, folder="INBOX"):
         # Preserve references from v1 for INBOX. A UID only identifies a message
         # within an account, folder and UIDVALIDITY epoch.
         scope = address.encode() + b"/" + validity
+        profile = getattr(account, "profile", "auto")
+        if profile != "auto":
+            scope += b"/" + host_for(address, profile).encode("ascii")
         if mailbox != "INBOX":
             scope += b"/" + mailbox.encode("ascii")
         prefix = hashlib.sha256(scope).hexdigest()[:16]
@@ -203,10 +193,12 @@ def read_many(refs, max_chars=2000, folder="INBOX"):
 
 
 def check_smtp():
+    mail_sender.require_sending()
     return mail_sender.submit(credentials())
 
 
 def _outgoing(to, subject, body, cc, bcc, attachments, reply_ref, reply_folder, root, require_root):
+    mail_sender.require_sending()
     if not isinstance(reply_folder, str) or not isinstance(reply_ref, str):
         raise MailError("回复标识和文件夹名称须为字符串。")
     if reply_ref:
@@ -222,7 +214,9 @@ def _outgoing(to, subject, body, cc, bcc, attachments, reply_ref, reply_folder, 
     }
     mail_sender.validate_fields(to, subject, body, **options)
     account = credentials()
-    message, payloads = mail_sender.prepare(account[0], to, subject, body, **options)
+    message, payloads = mail_sender.prepare(
+        account[0], to, subject, body, profile=getattr(account, "profile", "auto"), **options
+    )
     if reply_ref:
         with inbox(account=account, folder=reply_folder) as (client, prefix, _):
             message["reply"] = reply_context(client, prefix, reply_ref, reply_folder)
@@ -305,10 +299,10 @@ def run(action, **params):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="只读查询网易邮箱，预览并发送校园邮件")
+    parser = argparse.ArgumentParser(description="网易邮箱收信、预览与确认发信")
     sub = parser.add_subparsers(required=True)
     sub.add_parser("check", help="验证连接并获取收件箱总数").set_defaults(action=check)
-    sub.add_parser("check-smtp", help="测试校园 SMTP 登录，不发信").set_defaults(action=check_smtp)
+    sub.add_parser("check-smtp", help="测试 SMTP 登录，不发信").set_defaults(action=check_smtp)
     sub.add_parser("preview", help="从标准输入预览 JSON 邮件，不发信").set_defaults(action=compose)
     send = sub.add_parser("send", help="提交与预览一致的 JSON 邮件")
     send.add_argument("--confirm", required=True, dest="confirmation", help="预览返回的一次性标识")

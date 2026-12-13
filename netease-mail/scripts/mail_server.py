@@ -77,7 +77,7 @@ def read_many(refs: list[str], max_chars: int = 2000, folder: str = "INBOX") -> 
 
 
 def check_smtp() -> dict:
-    """测试已保存校园账号的 SMTP 登录，不发送邮件。"""
+    """测试已保存网易账号的 SMTP 登录，不发送邮件。"""
     return mail.run(mail.check_smtp)
 
 
@@ -91,7 +91,7 @@ def preview_mail(
     reply_ref: str = "",
     reply_folder: str = "INBOX",
 ) -> dict:
-    """预览校园邮箱纯文本邮件及用户明确指定的可选附件，展示文件名、大小和 SHA-256，创建有效期 10 分钟的一次性确认标识，不发信。
+    """预览网易邮箱纯文本邮件及用户明确指定的可选附件，展示文件名、大小和 SHA-256，创建有效期 10 分钟的一次性确认标识，不发信。
     attachments 仅接受专用附件目录（--attachment-dir）内的相对文件名，不接受任意本地路径。
     回复时使用 search_mail 返回的 reply_ref（原信 ref）与 reply_folder，仍须明确指定 to、subject、body。核对 preview.reply。
     """
@@ -121,7 +121,7 @@ def send_mail(
     reply_ref: str = "",
     reply_folder: str = "INBOX",
 ) -> dict:
-    """用户明确授权后，用 preview_mail 的 confirmation 和完全相同的字段（含附件、reply_ref 和 reply_folder）发送。不自动重发。"""
+    """用户明确授权后，用 preview_mail 的 confirmation 和完全相同的字段（含附件、reply_ref 和 reply_folder）发送。必须由用户在本机窗口手动确认，禁止智能体代点，不自动重发。"""
     return mail.run(
         mail.send_mail,
         to=to,
@@ -140,6 +140,7 @@ def send_mail(
 
 def enable_sending(attachment_dir=None):
     global ATTACHMENT_DIR
+    mail.mail_sender.require_sending()
     ATTACHMENT_DIR = None if attachment_dir is None else mail_attachments.attachment_root(attachment_dir)
     server.add_tool(check_smtp, annotations=readonly)
     server.add_tool(
@@ -158,7 +159,7 @@ def enable_sending(attachment_dir=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--enable-send", action="store_true", help="启用校园邮箱 SMTP 工具")
+    parser.add_argument("--enable-send", action="store_true", help="启用网易邮箱 SMTP 工具")
     parser.add_argument("--attachment-dir", help="允许发送附件的专用本地目录（需配合 --enable-send）")
     args = parser.parse_args()
     if args.attachment_dir and not args.enable_send:

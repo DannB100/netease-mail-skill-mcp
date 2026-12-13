@@ -122,8 +122,11 @@ class Tests(unittest.TestCase):
         self.assertEqual(rest["body"], "\n明天确认")
         self.assertIsNone(rest["next_offset"])
         for client in self.servers:
-            self.assertTrue(client.commands[2].startswith(b"ID "))
-            self.assertEqual(client.commands[3], b"EXAMINE INBOX")
+            # Some imaplib versions refresh CAPABILITY after authentication.
+            commands = [cmd for cmd in client.commands if cmd != b"CAPABILITY"]
+            self.assertTrue(commands[0].startswith(b"LOGIN "))
+            self.assertTrue(commands[1].startswith(b"ID "))
+            self.assertEqual(commands[2], b"EXAMINE INBOX")
             self.assertEqual(client.commands[-1], b"LOGOUT")
             for cmd in client.commands:
                 if b"FETCH" in cmd:

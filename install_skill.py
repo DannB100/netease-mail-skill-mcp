@@ -9,6 +9,9 @@ from shutil import copy2
 
 SOURCE = Path(__file__).resolve().parent / "netease-mail"
 FILES = (
+    "scripts/mail_providers.py",
+    "scripts/mail_approval.py",
+    "scripts/mail_accounts.py",
     "scripts/mail_content.py",
     "scripts/mail_attachments.py",
     "scripts/mail_reader.py",
