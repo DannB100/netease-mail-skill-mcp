@@ -11,6 +11,7 @@ SOURCE = Path(__file__).resolve().parent / "netease-mail"
 FILES = (
     "scripts/mail_content.py",
     "scripts/mail_reader.py",
+    "scripts/mail_sender.py",
     "scripts/netease.py",
     "scripts/mail_server.py",
     "scripts/setup_mail.pyw",

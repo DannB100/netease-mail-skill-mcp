@@ -66,7 +66,10 @@ def main():
         except mail.MailError:
             endpoint.set("请输入支持的完整地址" if user else "输入邮箱地址后自动选择加密收信服务器")
         else:
-            endpoint.set(f"IMAP  ·  {host}  ·  SSL/TLS  ·  {mail.IMAP_PORT}")
+            label = f"IMAP  ·  {host}  ·  SSL/TLS  ·  {mail.IMAP_PORT}"
+            if user.lower().endswith("@" + mail.STUDENT_DOMAIN):
+                label += f"\nSMTP  ·  {mail.mail_sender.SMTP_HOST}  ·  SSL/TLS  ·  {mail.mail_sender.SMTP_PORT}"
+            endpoint.set(label)
 
     account.trace_add("write", preview)
     address.focus_set()

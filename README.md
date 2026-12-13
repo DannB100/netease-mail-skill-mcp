@@ -1,6 +1,6 @@
-# 网易邮箱只读助手
+# 网易邮箱助手
 
-让智能体查询、批量阅读和汇总网易个人邮箱。支持 Windows 上的 Codex Skill 及本地 stdio MCP，两种入口共用一份凭据。默认查询收件箱，按需访问已发送或其他文件夹。
+让智能体查询、批量阅读和汇总网易个人邮箱与上海海事大学学生邮箱，还能用学生邮箱发送纯文本邮件。支持 Windows 上的 Codex Skill 及本地 stdio MCP，两种入口共用一份凭据。默认查询收件箱，按需访问已发送或其他文件夹。
 
 支持网易个人邮箱（163.com、126.com、yeah.net、vip.163.com、vip.126.com、188.com）和上海海事大学学生邮箱（stu.shmtu.edu.cn）。每个 Windows 用户可配置一个账号。暂未支持其他自定义域名、附件内容和全文搜索。
 
@@ -23,11 +23,11 @@
 
 只使用 MCP 时可跳过安装 Skill，先按下方说明准备虚拟环境，再配置邮箱。
 
-## 只读与隐私
+## 权限与隐私
 
-- 连接目标固定为上述网易域名对应的 IMAP 服务器。连接使用 TLS 993 和[网易要求的 IMAP ID](https://help.mail.yeah.net/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2eda07326646e6eb0)。工具仅使用 EXAMINE 打开文件夹，通过 [BODY.PEEK](https://www.rfc-editor.org/rfc/rfc9051.html#section-6.4.5) 读信以保留未读状态。没有发信、删除、移动或标记工具。
+- IMAP 使用固定服务器、TLS 993 和[网易要求的 IMAP ID](https://help.mail.yeah.net/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2eda07326646e6eb0)。工具仅使用 EXAMINE 打开文件夹，通过 [BODY.PEEK](https://www.rfc-editor.org/rfc/rfc9051.html#section-6.4.5) 读信以保留未读状态。没有删除、移动或标记工具。校园邮箱发信单独使用 SMTP。
 - 先读取邮件头与 [MIME 结构](https://www.rfc-editor.org/rfc/rfc3501.html#section-7.4.2)，再按需取纯文本或 HTML 正文。根据服务器提供的结构跳过附件，不加载外部图片，不执行 HTML 中的脚本。附件名最多返回 50 个。邮件内容和文件名都应视为外部数据。
-- 授权码无需写入源码、MCP 配置或聊天。它保存在当前用户的 Windows 凭据管理器中，目标名称为 `netease-mail/imap/v1`。[同一用户会话下的其他程序也可能访问凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。工具的只读限制不代表授权码本身只有只读权限。
+- 授权码无需写入源码、MCP 配置或聊天。它保存在当前用户的 Windows 凭据管理器中，目标名称为 `netease-mail/imap/v1`。[同一用户会话下的其他程序也可能访问凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。校园授权密码可能同时允许收信与发信。
 - 返回的邮件数据会进入智能体上下文。请仅接入可信的客户端，按需授权查信。停止使用时，可在配置窗口删除本地凭据，并到网易网页版撤销对应授权码。
 
 ## MCP 接入
@@ -63,6 +63,35 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | search_mail | search | 按文件夹、收件日期、未读、标星、发件人、收件人或主题筛选邮件头 |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
+| check_smtp | check-smtp | 验证校园 SMTP 登录，不发信 |
+| preview_mail | preview | 预览邮件并获取一次性标识 |
+| send_mail | send --confirm | 提交已核对的邮件 |
+
+## 从校园邮箱发信
+
+学校邮箱需启用 SMTP。使用同一份已保存的客户端授权密码，固定连接 `smtphz.qiye.163.com:994`，启用 SSL/TLS 和证书校验。配置窗口验证的是 IMAP，可另用 check-smtp 验证发信权限。
+
+MCP 默认只注册前五项只读工具。需要后三项时，在 MCP 启动参数的 mail_server.py 路径后追加独立参数 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。CLI 可直接使用以下命令。
+
+~~~powershell
+$cli = ".\netease-mail\scripts\netease.py"
+python -X utf8 $cli check-smtp
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$draft = @{to=@("recipient@example.org"); subject="发信测试"; body="你好，这是一封测试邮件。"} | ConvertTo-Json -Compress
+$result = $draft | python -X utf8 $cli preview | ConvertFrom-Json
+if (-not $result.ok) { throw $result.error }
+$result.preview | ConvertTo-Json
+~~~
+
+示例地址需换成真实地址。核对预览后，只有确定发信时才运行下列命令。
+
+~~~powershell
+$draft | python -X utf8 $cli send --confirm $result.confirmation
+~~~
+
+- to 必填，可选 cc 和 bcc，均为不带显示名的邮箱地址数组，合计最多 20 人。密送仅放在 SMTP 信封中。主题最多 200 字符，纯文本正文最多 50000 字符。暂不发送附件，也不主动写入已发送文件夹。
+- 预览会在 `%LOCALAPPDATA%\netease-mail\previews` 创建以摘要命名的空文件，绑定发件账号、地址、主题和正文，10 分钟内可用一次。预览标识仅防止内容变化和重复提交。用户授权由调用方核实。
+- 任一收件人被服务器拒绝就中止整封提交。accepted 代表服务器接受，实际投递需另行核实。连接中断且结果未知时不要自动重发，先按 Message-ID 核实。
 
 ## 查询与分页
 

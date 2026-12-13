@@ -1,4 +1,4 @@
-"""Read-only NetEase mail client. No arbitrary IMAP commands or destinations."""
+"""Read-only IMAP and explicit student SMTP operations."""
 
 import argparse
 import hashlib
@@ -9,6 +9,7 @@ import ssl
 import sys
 from contextlib import contextmanager
 
+import mail_sender
 import pywintypes
 import win32cred
 from imapclient.imap_utf7 import decode as decode_folder
@@ -26,7 +27,7 @@ from mail_reader import (
 
 TARGET = "netease-mail/imap/v1"
 IMAP_PORT = 993
-STUDENT_DOMAIN = "stu.shmtu.edu.cn"
+STUDENT_DOMAIN = mail_sender.STUDENT_DOMAIN
 HOSTS = {
     d: "imap." + d for d in ("163.com", "126.com", "yeah.net", "vip.163.com", "vip.126.com", "188.com")
 }
@@ -200,6 +201,39 @@ def read_many(refs, max_chars=2000, folder="INBOX"):
         return {"folder": folder, "messages": messages, "failed": sum(not m["ok"] for m in messages)}
 
 
+def check_smtp():
+    return mail_sender.submit(credentials())
+
+
+def preview_mail(to, subject, body, cc=None, bcc=None):
+    sender, _ = credentials()
+    return mail_sender.preview(mail_sender.draft(sender, to, subject, body, cc, bcc))
+
+
+def send_mail(to, subject, body, confirmation, cc=None, bcc=None):
+    account = credentials()
+    message = mail_sender.draft(account[0], to, subject, body, cc, bcc)
+    return mail_sender.submit(account, message, confirmation)
+
+
+def compose(confirmation=None):
+    try:
+        obj = json.loads(sys.stdin.buffer.read(512001).decode("utf-8-sig"))
+        if not isinstance(obj, dict) or not {"to", "subject", "body"} <= obj.keys() <= {
+            "to",
+            "subject",
+            "body",
+            "cc",
+            "bcc",
+        }:
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise MailError("请从标准输入提供 UTF-8 JSON，包含 to、subject、body，可选 cc、bcc。") from None
+    if confirmation is None:
+        return preview_mail(**obj)
+    return send_mail(**obj, confirmation=confirmation)
+
+
 def run(action, **params):
     try:
         return {"ok": True, **action(**params)}
@@ -211,9 +245,14 @@ def run(action, **params):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="只读查询网易邮箱")
+    parser = argparse.ArgumentParser(description="只读查询网易邮箱，预览并发送校园邮件")
     sub = parser.add_subparsers(required=True)
     sub.add_parser("check", help="验证连接并获取收件箱总数").set_defaults(action=check)
+    sub.add_parser("check-smtp", help="测试校园 SMTP 登录，不发信").set_defaults(action=check_smtp)
+    sub.add_parser("preview", help="从标准输入预览 JSON 邮件，不发信").set_defaults(action=compose)
+    send = sub.add_parser("send", help="提交与预览一致的 JSON 邮件")
+    send.add_argument("--confirm", required=True, dest="confirmation", help="预览返回的一次性标识")
+    send.set_defaults(action=compose)
     sub.add_parser("folders", help="列出可用的文件夹").set_defaults(action=list_folders)
     s = sub.add_parser("search", help="按收件日期、发件人、主题筛选邮件头")
     s.set_defaults(action=search)
