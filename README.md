@@ -1,66 +1,98 @@
 # 网易邮箱只读助手
 
-在 Windows 上用 Codex Skill 或本地 stdio MCP 查收邮件。两个入口共用一个已验证的个人邮箱账号，只访问收件箱。支持 163.com、126.com、yeah.net、vip.163.com、vip.126.com、188.com。暂未支持自定义企业域名。
+让智能体查询、批量阅读和汇总网易个人邮箱。支持 Windows 上的 Codex Skill 及本地 stdio MCP，两种入口共用一份凭据。默认查询收件箱，按需访问已发送或其他文件夹。
 
-## 首次使用
+支持网易个人邮箱（163.com、126.com、yeah.net、vip.163.com、vip.126.com、188.com）和上海海事大学学生邮箱（stu.shmtu.edu.cn）。每个 Windows 用户可配置一个账号。暂未支持其他自定义域名、附件内容和全文搜索。
 
-1. 在[网易邮箱网页版](https://mail.163.com/)进入「设置 → POP3/SMTP/IMAP」，开启 IMAP/SMTP 服务，按提示生成客户端授权码。可参考[授权码操作说明](https://consumer.huawei.com/cn/support/content/zh-cn00406699/)。
-2. 双击项目中的 **配置网易邮箱.cmd**，填写完整邮箱地址和客户端授权码，点击「验证并保存」。工具会用 TLS 连接 993 端口，发送[网易要求的 IMAP ID](https://help.mail.yeah.net/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2eda07326646e6eb0)，只读打开收件箱并显示邮件总数。验证失败会保留原配置。
-3. 在已安装技能的 Codex 中新开对话，试试「用 $netease-mail 总结今天的未读邮件，列出我需要回复的事项，并保留未读状态」。如果没有发现新技能，重启 Codex。
+## 快速开始
 
-授权码无需发到对话中。它保存在当前 Windows 用户的凭据管理器中，目标名称为 `netease-mail/imap/v1`。[同一用户会话下的其他程序也可能访问凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。只将本工具接入可信的智能体，查到的邮件会进入智能体上下文。只读限制由工具实现，授权码本身可能允许更多操作。停止使用时，可在配置窗口删除本地凭据，并在网易网页版撤销对应授权码。
+使用 Windows 和带 Tk、pip 的 Python 3.11 或更新版本，推荐 Python 3.12。请先完整解压下载的项目。
 
-## 在另一台 Windows 电脑安装
+1. 双击 **[安装或更新技能.cmd](安装或更新技能.cmd)**。它会为当前用户安装 IMAPClient 和 pywin32，复制技能到 `%CODEX_HOME%\skills\netease-mail`。未设置 CODEX_HOME 时使用 `%USERPROFILE%\.codex`。更新时会将即将被覆盖的文件备份到同一 Codex 目录下的 `backups\netease-mail`，保留其他文件和账号配置。
+2. 在相应的邮箱网页版开启 IMAP，并生成客户端授权密码。
+   - **上海海事大学学生邮箱**。从[学校邮箱入口](https://mail.stu.shmtu.edu.cn/)登录，在「设置 → 客户端设置」中查看 IMAP 和客户端授权密码选项。填写完整的 `学号@stu.shmtu.edu.cn` 后，配置窗口会显示 `imaphz.qiye.163.com`、SSL/TLS 和端口 993。请核对与学校页面提供的参数一致后再验证。
+   - **网易个人邮箱**。在[网易邮箱网页版](https://mail.163.com/)的「设置 → POP3/SMTP/IMAP」中开启 IMAP/SMTP，按提示获取授权码。已开通服务时可选「新增授权密码」。可参考[授权码操作说明](https://consumer.huawei.com/cn/support/content/zh-cn00406699/)。
+3. 双击 **[配置网易邮箱.cmd](配置网易邮箱.cmd)**，输入完整邮箱地址和客户端授权码，点击「验证并保存」。验证失败会保留原账号。已有配置可直接点击「测试已保存账号」。
+4. 在 Codex 新对话里试试下面的指令。如果看不到技能，重启 Codex。
 
-使用 Python 3.12 及其 Tk 组件。以下 PowerShell 命令均在项目根目录运行。只用 Skill 时需要 pywin32，安装前请确认目标目录为空。
+> 用 $netease-mail 汇总今天的未读邮件，列出发件人、待办和截止日期。没有写明截止日期的请注明。
 
-```powershell
-python -m pip install pywin32
-$base = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
-$dest = Join-Path $base "skills\netease-mail"
-if (Test-Path $dest) { throw "技能目录已存在，请先检查" }
-New-Item -ItemType Directory -Force (Split-Path $dest)
-Copy-Item -Recurse .\netease-mail $dest
-```
+> 在已发送中找上周发给或抄送给李四的合同邮件，按时间整理各封的关键变化。
 
-## 可选的 MCP 接入
+> 列出最近 5 封标星邮件的标题和收件时间，不用读正文。
 
-首次从 GitHub 下载后，在项目根目录运行以下两条命令准备 MCP 环境。已有可用的 .venv 时可跳过。
+只使用 MCP 时可跳过安装 Skill，先按下方说明准备虚拟环境，再配置邮箱。
 
-```powershell
+## 只读与隐私
+
+- 连接目标固定为上述网易域名对应的 IMAP 服务器。连接使用 TLS 993 和[网易要求的 IMAP ID](https://help.mail.yeah.net/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2eda07326646e6eb0)。工具仅使用 EXAMINE 打开文件夹，通过 [BODY.PEEK](https://www.rfc-editor.org/rfc/rfc9051.html#section-6.4.5) 读信以保留未读状态。没有发信、删除、移动或标记工具。
+- 先读取邮件头与 [MIME 结构](https://www.rfc-editor.org/rfc/rfc3501.html#section-7.4.2)，再按需取纯文本或 HTML 正文。根据服务器提供的结构跳过附件，不加载外部图片，不执行 HTML 中的脚本。附件名最多返回 50 个。邮件内容和文件名都应视为外部数据。
+- 授权码无需写入源码、MCP 配置或聊天。它保存在当前用户的 Windows 凭据管理器中，目标名称为 `netease-mail/imap/v1`。[同一用户会话下的其他程序也可能访问凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。工具的只读限制不代表授权码本身只有只读权限。
+- 返回的邮件数据会进入智能体上下文。请仅接入可信的客户端，按需授权查信。停止使用时，可在配置窗口删除本地凭据，并到网易网页版撤销对应授权码。
+
+## MCP 接入
+
+在项目根目录打开 PowerShell。首次使用时创建虚拟环境并安装依赖。已有虚拟环境时只需更新依赖。
+
+~~~powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
+~~~
 
-在支持 stdio 的客户端中，将 command 设为项目下 `.venv\Scripts\python.exe` 的绝对路径，将 `netease-mail\scripts\mail_server.py` 的绝对路径作为唯一参数。用下面的命令输出本机 JSON 配置，合并到客户端已有的 mcpServers 中。
+使用 uv 创建的虚拟环境可能没有 pip，此时可用 `uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt`。
 
-```powershell
+对于支持 stdio 的客户端，下面的 PowerShell 命令会输出包含绝对路径的 JSON。将其中的 netease-mail 合并到已有的 mcpServers 下即可。
+
+~~~powershell
 @{ mcpServers = @{ "netease-mail" = @{
   command = (Resolve-Path .\.venv\Scripts\python.exe).Path
   args = @((Resolve-Path .\netease-mail\scripts\mail_server.py).Path)
 } } } | ConvertTo-Json -Depth 5
-```
+~~~
 
-也可通过 Codex CLI 单独注册 MCP。已使用 Skill 时可以跳过。
+也可通过 Codex CLI 单独注册 MCP。已安装 Skill 时可以跳过。
 
-```powershell
+~~~powershell
 codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Resolve-Path .\netease-mail\scripts\mail_server.py).Path
-```
+~~~
 
-| MCP 工具 | 用途 |
-| --- | --- |
-| check_inbox | 验证连接，返回收件箱邮件总数 |
-| search_mail | 用 unread、since、before、sender、subject 筛选邮件头，返回 ref。用 cursor 翻页 |
-| read_mail | 用 ref 获取正文与附件名，使用 offset 续读 |
+| MCP 工具 | 命令行 | 用途 |
+| --- | --- | --- |
+| check_inbox | check | 测试已保存的账号，获取收件箱总数 |
+| list_folders | folders | 列出可选的文件夹名称和服务器提供的角色 |
+| search_mail | search | 按文件夹、收件日期、未读、标星、发件人、收件人或主题筛选邮件头 |
+| read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
+| read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 
-日期按服务器收件日计算，含起始日、不含截止日。主题和发件人按子串匹配。每页最多扫描 200 封，若 next_cursor 非空仍可继续。通过 EXAMINE 和 [BODY.PEEK](https://www.rfc-editor.org/rfc/rfc9051.html#section-6.4.5) 读取，不发送、删除或标记。读取正文时最多获取原始邮件前 4 MiB，可能包含附件数据，工具不保存附件或向模型返回附件内容。partial_message 为真时，正文或附件名可能不全。
+## 查询与分页
 
-## 开发与验证
+以下示例假定已安装 Skill 依赖。用虚拟环境时将 python 改为 `.\.venv\Scripts\python.exe`。
 
-```powershell
+~~~powershell
+$cli = ".\netease-mail\scripts\netease.py"
+python -X utf8 $cli check
+python -X utf8 $cli folders
+python -X utf8 $cli search --unread --flagged --limit 5
+python -X utf8 $cli search --since 2026-09-01 --before 2026-10-01 --sender "张三" --subject "合同"
+python -X utf8 $cli search --folder "已发送" --recipient "李四"
+python -X utf8 $cli read-many "<ref1>" "<ref2>" --folder "已发送" --max-chars 2000
+python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
+~~~
+
+- 请将示例中的文件夹名替换为 folders 返回的 name，ref 替换为搜索结果中的标识。搜索、翻页和读信使用同一个文件夹。多个条件同时生效，地址、名称与主题按子串匹配。recipient 检索收件人和抄送人。
+- 按服务器收件日筛选，含 since、不含 before。received_at 是服务器记录的时间，date 是发件人填写的时间。结果按 UID 降序排列。
+- 每页最多筛查 200 封邮件头，返回 1–50 封。若 next_cursor 非空，继续用相同的筛选条件加 `--cursor "<next_cursor>"`，即使本页为空也可能有后续结果。missing 表示没读到的邮件头数。
+- 批量读取每封默认 2000 字符，最多 3000 字符。核对 failed 和每封的 ok。单封读取默认 8000 字符，每页最多 30000 字符。用返回的 next_offset 继续读取，避免重复。
+- 多封批量读取每个正文部分最多取 512 KiB，单封最多 4 MiB，按传输编码后的大小计算。partial_message 为真表示正文不完整，批量时可改用单封读取。body_status 为 no_text 表示无可用文本，empty 表示文本为空。若服务器无法提供有效邮件结构，会报告失败，不会改为下载整封邮件。
+
+## 离线试用与测试
+
+安装依赖后，可以先用模拟邮箱试用。以下命令不会连接真实邮箱。最后一条命令运行完整测试，需要 MCP 依赖及 Windows 凭据管理器，测试仅写入并清理随机命名的临时测试凭据。
+
+~~~powershell
+.\.venv\Scripts\python.exe -X utf8 tests\offline.py search --unread --subject "合同"
+.\.venv\Scripts\python.exe -X utf8 tests\offline.py folders
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
-python -X utf8 .\netease-mail\scripts\netease.py check
-python -X utf8 .\netease-mail\scripts\netease.py search --unread --limit 5
-```
+~~~
 
-第一条命令使用本地模拟邮箱和独立的临时凭据，不访问真实邮箱。后两条命令在配置后连接真实邮箱。若连接超时，请检查网络或代理是否支持 IMAP 的 TCP 993 端口。若登录失败，请检查服务开关、完整地址和授权码。
+连接超时时请检查网络或代理能否访问 TCP 993。登录失败时请检查账号、IMAP 服务开关和客户端授权码。文件夹名称或标识失效时，请重新列出文件夹并搜索。

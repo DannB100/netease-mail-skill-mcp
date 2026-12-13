@@ -1,4 +1,4 @@
-"""Read-only NetEase inbox client. No arbitrary IMAP commands or destinations."""
+"""Read-only NetEase mail client. No arbitrary IMAP commands or destinations."""
 
 import argparse
 import hashlib
@@ -8,31 +8,35 @@ import re
 import ssl
 import sys
 from contextlib import contextmanager
-from datetime import date
-from email import policy
-from email.parser import BytesParser
-from html.parser import HTMLParser
 
 import pywintypes
 import win32cred
+from imapclient.imap_utf7 import decode as decode_folder
+from imapclient.imap_utf7 import encode as encode_folder
+from imapclient.response_parser import parse_response
+from mail_reader import (
+    MAX_SECTION,
+    MailError,
+    checked,
+    criteria,
+    parse_ref,
+    read_messages,
+    search_page,
+)
 
 TARGET = "netease-mail/imap/v1"
+IMAP_PORT = 993
+STUDENT_DOMAIN = "stu.shmtu.edu.cn"
 HOSTS = {
     d: "imap." + d for d in ("163.com", "126.com", "yeah.net", "vip.163.com", "vip.126.com", "188.com")
 }
-MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-MAX_RAW = 4 * 1024 * 1024
-HEADER_QUERY = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM DATE SUBJECT)])"
-
-
-class MailError(Exception):
-    """Only these messages may be passed to the caller."""
+HOSTS[STUDENT_DOMAIN] = "imaphz.qiye.163.com"
 
 
 def host_for(address):
     local, _, domain = address.rpartition("@")
     if not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,64}", local) or domain.lower() not in HOSTS:
-        raise MailError("请填写完整的网易个人邮箱地址，暂不支持企业自定义域名。")
+        raise MailError("请填写完整的网易个人邮箱或上海海事大学学生邮箱地址（@stu.shmtu.edu.cn）。")
     return HOSTS[domain.lower()]
 
 
@@ -50,47 +54,87 @@ def credentials():
         raise MailError("本地凭据格式异常，请重新配置。") from None
 
 
-def checked(response, message):
-    status, data = response
-    if status != "OK":
-        raise MailError(message)
-    return data
-
-
 @contextmanager
-def inbox(account=None):
+def connection(account=None):
     address, code = account or credentials()
     host = host_for(address)
     if not re.fullmatch(r"[!-~]{1,256}", code):
         raise MailError("请使用网易客户端授权码，检查是否包含空格。")
     try:
         with imaplib.IMAP4_SSL(
-            host, 993, ssl_context=ssl.create_default_context(), timeout=30
+            host, IMAP_PORT, ssl_context=ssl.create_default_context(), timeout=30
         ) as client:
             try:
                 client.login(address, code)
             except imaplib.IMAP4.abort:
                 raise
             except imaplib.IMAP4.error:
+                if host == HOSTS[STUDENT_DOMAIN]:
+                    raise MailError(
+                        "学生邮箱登录失败。请使用完整地址，并在网页版「设置 → 客户端设置」"
+                        "确认 IMAP 已开启，使用新生成的客户端授权密码。"
+                    ) from None
                 raise MailError("登录失败，请检查邮箱地址、客户端授权码和 IMAP 服务。") from None
             checked(
-                client.xatom("ID", '("name" "netease-mail" "version" "1.0" "os" "Windows")'),
+                client.xatom("ID", '("name" "netease-mail" "version" "1.1" "os" "Windows")'),
                 "服务器未接受 IMAP ID。",
             )
-            info = checked(
-                client.select("INBOX", readonly=True), "只读打开收件箱失败，请检查网易的客户端访问限制。"
-            )
-            validity = client.response("UIDVALIDITY")[1][0]
-            if not validity or not validity.isdigit():
-                raise MailError("无法确认收件箱标识，请稍后重试。")
-            prefix = hashlib.sha256(address.lower().encode() + b"/" + validity).hexdigest()[:16]
-            yield client, prefix, int(info[0])
+            yield client, address.lower()
     except ssl.SSLError:
         raise MailError("TLS 连接或证书验证失败，请检查系统时间和网络。") from None
     except (TimeoutError, OSError, imaplib.IMAP4.abort):
-        raise MailError(f"连接 {host}:993 超时或中断，请检查网络和代理能否访问 IMAP。") from None
+        raise MailError(f"连接 {host}:{IMAP_PORT} 超时或中断，请检查网络和代理能否访问 IMAP。") from None
     except imaplib.IMAP4.error:
         raise MailError("IMAP 请求被拒绝，请检查客户端访问权限。") from None
+
+
+def mailbox_name(folder):
+    if not folder.strip() or len(folder) > 512 or re.search(r"[\x00-\x1f\x7f]", folder):
+        raise MailError("文件夹名称无效，请从 folders 的结果中选择。")
+    if folder.upper() == "INBOX":
+        return "INBOX"
+    name = encode_folder(folder).decode("ascii")
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def list_folders():
+    with connection() as (client, _):
+        data = checked(client.list(), "无法获取邮件文件夹列表。")
+        items = parse_response(data)
+        folders = []
+        for flags, raw_name in zip(items[::3], items[2::3]):
+            flags = {flag.lower() for flag in flags}
+            if b"\\noselect" in flags or b"\\nonexistent" in flags:
+                continue
+            name = decode_folder(raw_name) if isinstance(raw_name, bytes) else str(raw_name)
+            roles = [
+                f[1:].decode("ascii")
+                for f in flags
+                if f
+                in (b"\\sent", b"\\drafts", b"\\junk", b"\\trash", b"\\archive", b"\\all", b"\\flagged")
+            ]
+            folders.append({"name": name, "roles": sorted(roles)})
+        return {"folders": folders}
+
+
+@contextmanager
+def inbox(account=None, folder="INBOX"):
+    mailbox = mailbox_name(folder)
+    with connection(account) as (client, address):
+        info = checked(
+            client.select(mailbox, readonly=True),
+            "只读打开文件夹失败，请检查文件夹名称和网易的客户端访问限制。",
+        )
+        validity = client.response("UIDVALIDITY")[1][0]
+        if not validity or not validity.isdigit():
+            raise MailError("无法确认文件夹标识，请稍后重试。")
+        # Preserve references from v1 for INBOX. A UID only identifies a message
+        # within an account, folder and UIDVALIDITY epoch.
+        scope = address.encode() + b"/" + validity
+        if mailbox != "INBOX":
+            scope += b"/" + mailbox.encode("ascii")
+        prefix = hashlib.sha256(scope).hexdigest()[:16]
+        yield client, prefix, int(info[0])
 
 
 def check(account=None):
@@ -98,166 +142,62 @@ def check(account=None):
         return {"connected": True, "inbox_count": total}
 
 
-def date_arg(value):
-    try:
-        d = date.fromisoformat(value)
-        if d.isoformat() != value:
-            raise ValueError
-    except ValueError:
-        raise MailError("日期应为有效的 YYYY-MM-DD。") from None
-    return f"{d.day:02d}-{MONTHS[d.month - 1]}-{d.year:04d}"
-
-
-def literals(data):
-    # UID and FLAGS may follow the literal instead of preceding it.
-    for i, item in enumerate(data):
-        if not isinstance(item, tuple):
-            continue
-        meta, raw = item
-        if i + 1 < len(data) and isinstance(data[i + 1], bytes):
-            meta += b" " + data[i + 1]
-        uid = re.search(rb"\bUID +([0-9]+)\b", meta, re.IGNORECASE)
-        if not uid:
-            raise MailError("服务器未返回邮件标识。")
-        yield int(uid[1]), meta, raw
-
-
-def headers(msg):
-    return {key: " ".join(str(msg.get(key, "")).split())[:1024] for key in ("from", "subject", "date")}
-
-
-def search(unread=False, since="", before="", sender="", subject="", limit=10, cursor=""):
+def search(
+    unread=False,
+    since="",
+    before="",
+    sender="",
+    subject="",
+    limit=10,
+    cursor="",
+    folder="INBOX",
+    flagged=False,
+    recipient="",
+):
     if not 1 <= limit <= 50:
         raise MailError("每页允许返回 1 到 50 封邮件。")
-    args = ["UNSEEN" if unread else "ALL"]
-    if since:
-        args += ["SINCE", date_arg(since)]
-    if before:
-        args += ["BEFORE", date_arg(before)]
-    if since and before and before <= since:
-        raise MailError("截止日期须晚于起始日期。")
-    with inbox() as (client, prefix, _):
-        ceiling = parse_ref(cursor, prefix) if cursor else 2**32
-        data = checked(client.uid("SEARCH", *args), "搜索失败，请缩小日期范围。")
-        ids = sorted((int(x) for x in (data[0] or b"").split() if int(x) < ceiling), reverse=True)
-        rows = []
-        scanned = 0
-        missing = 0
-        # Decode locally so Chinese filters work even without server UTF-8 SEARCH.
-        while scanned < min(len(ids), 200) and len(rows) < limit:
-            size = 25 if sender or subject else min(25, limit - len(rows))
-            batch = ids[scanned : min(scanned + size, 200)]
-            data = checked(
-                client.uid("FETCH", ",".join(map(str, batch)), HEADER_QUERY), "读取邮件头失败。"
-            )
-            fetched = {uid: (meta, raw) for uid, meta, raw in literals(data)}
-            for uid in batch:
-                scanned += 1
-                if uid not in fetched:
-                    missing += 1
-                    continue
-                meta, raw = fetched[uid]
-                row = headers(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
-                if (
-                    sender.casefold() not in row["from"].casefold()
-                    or subject.casefold() not in row["subject"].casefold()
-                ):
-                    continue
-                flags = re.search(rb"FLAGS\s+\(([^)]*)\)", meta, re.IGNORECASE)
-                size_match = re.search(rb"RFC822\.SIZE\s+(\d+)", meta, re.IGNORECASE)
-                row.update(
-                    ref=f"{prefix}-{uid}",
-                    unread=b"\\seen" not in flags[1].lower().split() if flags else None,
-                    bytes=int(size_match[1]) if size_match else None,
-                )
-                rows.append(row)
-                if len(rows) == limit:
-                    break
-        return {
-            "messages": rows,
-            "scanned": scanned,
-            "missing": missing,
-            "next_cursor": f"{prefix}-{ids[scanned - 1]}" if scanned < len(ids) else None,
-        }
-
-
-def parse_ref(ref, prefix):
-    match = re.fullmatch(prefix + r"-([1-9][0-9]{0,9})", ref)
-    if not match or int(match[1]) >= 2**32:
-        raise MailError("邮件标识无效或收件箱已变化，请重新搜索。")
-    return int(match[1])
-
-
-class VisibleText(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.parts = []
-        self.skip = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style", "head", "template"):
-            self.skip += 1
-        if tag in ("br", "p", "div", "li", "tr", "td", "hr"):
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag in ("script", "style", "head", "template"):
-            self.skip = max(0, self.skip - 1)
-
-    def handle_data(self, data):
-        if not self.skip:
-            self.parts.append(data)
-
-
-def body_text(msg):
-    part = msg.get_body(preferencelist=("plain", "html"))
-    if part is None or part.get_filename():
-        return ""
-    raw = part.get_payload(decode=True) or b""
-    for encoding in (part.get_content_charset(), "utf-8", "gb18030"):
-        if encoding:
-            try:
-                text = raw.decode(encoding)
-                break
-            except (LookupError, UnicodeError):
-                continue
-    else:
-        text = raw.decode("utf-8", "replace")
-    if part.get_content_type() == "text/html":
-        parser = VisibleText()
-        parser.feed(text)
-        parser.close()
-        text = "".join(parser.parts)
-    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
-
-
-def read(ref, offset=0, max_chars=8000):
-    if not 0 <= offset <= MAX_RAW or not 1 <= max_chars <= 30000:
-        raise MailError("正文偏移量或长度超出范围，每页最多 30000 字符。")
-    with inbox() as (client, prefix, _):
-        uid = parse_ref(ref, prefix)
-        data = checked(
-            client.uid("FETCH", str(uid), f"(UID RFC822.SIZE BODY.PEEK[]<0.{MAX_RAW}>)"),
-            "读取邮件失败。",
+    if len(cursor) > 64 or max(len(sender), len(subject), len(recipient)) > 1024:
+        raise MailError("翻页标识或筛选词过长。")
+    args = criteria(unread, since, before, flagged)
+    with inbox(folder=folder) as (client, prefix, total):
+        page = search_page(
+            client,
+            prefix,
+            total,
+            args,
+            sender,
+            subject,
+            limit,
+            cursor,
+            recipient=recipient,
+            show_to=folder.upper() != "INBOX",
         )
-        for found, meta, raw in literals(data):
-            if found != uid:
-                continue
-            msg = BytesParser(policy=policy.default).parsebytes(raw)
-            text = body_text(msg)
-            size = re.search(rb"RFC822\.SIZE\s+(\d+)", meta, re.IGNORECASE)
-            end = offset + max_chars
-            return {
-                **headers(msg),
-                "ref": ref,
-                "body": text[offset:end],
-                "next_offset": end if end < len(text) else None,
-                "partial_message": int(size[1]) > len(raw) if size else len(raw) >= MAX_RAW,
-                "attachment_names": [p.get_filename()[:256] for p in msg.walk() if p.get_filename()][
-                    :50
-                ],
-            }
-        raise MailError("找不到此邮件，可能已移动或删除。")
+        return {"folder": folder, **page}
+
+
+def read(ref, offset=0, max_chars=8000, folder="INBOX"):
+    if not 0 <= offset <= MAX_SECTION or not 1 <= max_chars <= 30000:
+        raise MailError("正文偏移量或长度超出范围，每页最多 30000 字符。")
+    parse_ref(ref)
+    with inbox(folder=folder) as (client, prefix, _):
+        message = read_messages(
+            client, prefix, [ref], offset, max_chars, show_to=folder.upper() != "INBOX"
+        )[0]
+        if not message.pop("ok"):
+            raise MailError(message["error"])
+        return {"folder": folder, **message}
+
+
+def read_many(refs, max_chars=2000, folder="INBOX"):
+    if not 1 <= len(refs) <= 10 or not 1 <= max_chars <= 3000:
+        raise MailError("每次可批量读取 1 到 10 封，每封最多 3000 字符。")
+    for ref in refs:
+        parse_ref(ref)
+    if len(set(refs)) != len(refs):
+        raise MailError("批量读取时请去除重复邮件标识。")
+    with inbox(folder=folder) as (client, prefix, _):
+        messages = read_messages(client, prefix, refs, 0, max_chars, show_to=folder.upper() != "INBOX")
+        return {"folder": folder, "messages": messages, "failed": sum(not m["ok"] for m in messages)}
 
 
 def run(action, **params):
@@ -271,20 +211,32 @@ def run(action, **params):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="只读查询网易邮箱收件箱")
+    parser = argparse.ArgumentParser(description="只读查询网易邮箱")
     sub = parser.add_subparsers(required=True)
-    sub.add_parser("check").set_defaults(action=check)
-    s = sub.add_parser("search")
+    sub.add_parser("check", help="验证连接并获取收件箱总数").set_defaults(action=check)
+    sub.add_parser("folders", help="列出可用的文件夹").set_defaults(action=list_folders)
+    s = sub.add_parser("search", help="按收件日期、发件人、主题筛选邮件头")
     s.set_defaults(action=search)
-    s.add_argument("--unread", action="store_true")
-    for name in ("since", "before", "sender", "subject", "cursor"):
-        s.add_argument("--" + name, default="")
-    s.add_argument("--limit", type=int, default=10)
-    r = sub.add_parser("read")
+    s.add_argument("--unread", action="store_true", help="只查未读")
+    s.add_argument("--flagged", action="store_true", help="只查标星邮件")
+    s.add_argument("--since", default="", help="起始收件日期，含当天 YYYY-MM-DD")
+    s.add_argument("--before", default="", help="截止收件日期，不含当天 YYYY-MM-DD")
+    s.add_argument("--sender", default="", help="发件人名称或地址子串")
+    s.add_argument("--recipient", default="", help="收件人或抄送人名称、地址子串")
+    s.add_argument("--subject", default="", help="主题子串")
+    s.add_argument("--cursor", default="", help="上次搜索的 next_cursor")
+    s.add_argument("--limit", type=int, default=10, help="每页 1–50 封")
+    r = sub.add_parser("read", help="读取单封邮件的正文和附件名")
     r.set_defaults(action=read)
     r.add_argument("ref")
-    r.add_argument("--offset", type=int, default=0)
-    r.add_argument("--max-chars", type=int, default=8000)
+    r.add_argument("--offset", type=int, default=0, help="从上次返回的 next_offset 继续")
+    r.add_argument("--max-chars", type=int, default=8000, help="每页最多 30000 字符")
+    batch = sub.add_parser("read-many", help="一次登录批量读取最多 10 封邮件")
+    batch.set_defaults(action=read_many)
+    batch.add_argument("refs", nargs="+")
+    batch.add_argument("--max-chars", type=int, default=2000, help="每封最多 3000 字符")
+    for command in (s, r, batch):
+        command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     result = run(**vars(parser.parse_args()))
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     print(json.dumps(result, ensure_ascii=False))

@@ -4,3 +4,7 @@ __pycache__/
 .env*
 *.eml
 *.zip
+.ruff_cache/
+.pytest_cache/
+*.mbox
+.coverage

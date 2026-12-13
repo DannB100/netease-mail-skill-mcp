@@ -1,0 +1,2 @@
+IMAPClient==4.3.0
+pywin32>=308
