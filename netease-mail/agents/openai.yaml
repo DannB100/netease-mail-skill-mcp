@@ -1,0 +1,4 @@
+interface:
+  display_name: "网易邮箱"
+  short_description: "只读查询网易邮箱的未读邮件，按日期、发件人和主题筛选并总结正文"
+  default_prompt: "用 $netease-mail 汇总今天的未读邮件，并列出需要我回复的事项。"
