@@ -1,8 +1,8 @@
 # 网易邮箱助手
 
-让智能体查询、批量阅读和汇总网易个人邮箱与上海海事大学学生邮箱，还能用学生邮箱发送纯文本邮件。支持 Windows 上的 Codex Skill 及本地 stdio MCP，两种入口共用一份凭据。默认查询收件箱，按需访问已发送或其他文件夹。
+让智能体查询、批量阅读和汇总网易个人邮箱与上海海事大学学生邮箱，还能用学生邮箱发信、回复原邮件和发送指定附件。支持 Windows 上的 Codex Skill 及本地 stdio MCP，两种入口共用一份凭据。默认查询收件箱，按需访问已发送或其他文件夹。
 
-支持网易个人邮箱（163.com、126.com、yeah.net、vip.163.com、vip.126.com、188.com）和上海海事大学学生邮箱（stu.shmtu.edu.cn）。每个 Windows 用户可配置一个账号。暂未支持其他自定义域名、附件内容和全文搜索。
+支持网易个人邮箱（163.com、126.com、yeah.net、vip.163.com、vip.126.com、188.com）和上海海事大学学生邮箱（stu.shmtu.edu.cn）。每个 Windows 用户可配置一个账号。暂未支持其他自定义域名、收信读取附件内容和全文搜索。
 
 ## 快速开始
 
@@ -64,14 +64,17 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | check_smtp | check-smtp | 验证校园 SMTP 登录，不发信 |
-| preview_mail | preview | 预览邮件并获取一次性标识 |
-| send_mail | send --confirm | 提交已核对的邮件 |
+| preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
+| send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
 
 ## 从校园邮箱发信
 
 学校邮箱需启用 SMTP。使用同一份已保存的客户端授权密码，固定连接 `smtphz.qiye.163.com:994`，启用 SSL/TLS 和证书校验。配置窗口验证的是 IMAP，可另用 check-smtp 验证发信权限。
 
-MCP 默认只注册前五项只读工具。需要后三项时，在 MCP 启动参数的 mail_server.py 路径后追加独立参数 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。CLI 可直接使用以下命令。
+MCP 默认只注册前五项只读工具。需要后三项时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
+
+- **MCP 附件**。另加 `--attachment-dir` 和专用目录的绝对路径作为两个独立参数。请使用仅存放待发文件的本地文件夹。比如指定 `D:\MailOutbox` 后，传入 `["第一周/实验报告.pdf"]`。不配置该目录时仍可发纯文本邮件。
+- **命令行附件**。在下面的 PowerShell 哈希表里加一项 `attachments=@(".\实验报告.pdf")`。文件相对当前工作目录查找，也可提供绝对路径。
 
 ~~~powershell
 $cli = ".\netease-mail\scripts\netease.py"
@@ -80,18 +83,37 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 $draft = @{to=@("recipient@example.org"); subject="发信测试"; body="你好，这是一封测试邮件。"} | ConvertTo-Json -Compress
 $result = $draft | python -X utf8 $cli preview | ConvertFrom-Json
 if (-not $result.ok) { throw $result.error }
-$result.preview | ConvertTo-Json
+$result.preview | ConvertTo-Json -Depth 5
 ~~~
 
-示例地址需换成真实地址。核对预览后，只有确定发信时才运行下列命令。
+示例地址需换成真实地址。核对预览（含各附件的文件名、字节大小和 SHA-256 摘要）后，只有确定发信时才运行下列命令。
 
 ~~~powershell
 $draft | python -X utf8 $cli send --confirm $result.confirmation
 ~~~
 
-- to 必填，可选 cc 和 bcc，均为不带显示名的邮箱地址数组，合计最多 20 人。密送仅放在 SMTP 信封中。主题最多 200 字符，纯文本正文最多 50000 字符。暂不发送附件，也不主动写入已发送文件夹。
-- 预览会在 `%LOCALAPPDATA%\netease-mail\previews` 创建以摘要命名的空文件，绑定发件账号、地址、主题和正文，10 分钟内可用一次。预览标识仅防止内容变化和重复提交。用户授权由调用方核实。
+- to 必填，可选 cc 和 bcc，均为不带显示名的邮箱地址数组，合计最多 20 人。密送仅放在 SMTP 信封中。主题最多 200 字符，纯文本正文最多 50000 字符。不会主动向已发送文件夹写入副本。
+- 每封邮件最多 5 个附件，原始文件合计不超过 10 MiB，文件名不得重复。允许 txt、md、csv、pdf、doc、docx、xls、xlsx、ppt、pptx、rtf、odt、ods、odp、png、jpg、jpeg、gif、webp、zip。工具会检查路径、链接、隐藏属性、常见密钥和可执行文件特征。请自行核对文档内容，尤其是带宏的文件。
+- ZIP 仅支持未加密的存储或 Deflate 格式，最多 200 项，解压后合计不超过 50 MiB。内部文件须符合相同的扩展名限制，禁止嵌套 ZIP。工具在内存中检查条目，不解压到磁盘。
+- 预览返回每个附件的 `name`、`size`、`content_type` 和 `sha256`，并在 `%LOCALAPPDATA%\netease-mail\previews` 创建以摘要命名的空文件，绑定发件账号、地址、主题、正文及全部附件摘要，10 分钟内可用一次。附件增删、顺序调整或文件内容变化都须重新预览。发送时校验确认标识并直接传输内存中已核对的同一份字节。预览标识仅防止内容变化和重复提交，用户授权由调用方核实。
 - 任一收件人被服务器拒绝就中止整封提交。accepted 代表服务器接受，实际投递需另行核实。连接中断且结果未知时不要自动重发，先按 Message-ID 核实。
+
+## 回复原邮件
+
+通过 search_mail 或 search 找到原信，将其 ref 作为 `reply_ref`，原信文件夹名作为 `reply_folder`（默认 INBOX）。下例展示传给 preview 和 send 的同一份 JSON，地址和标识均为示例。
+
+~~~json
+{
+  "to": ["teacher@example.org"],
+  "subject": "Re: 课程作业",
+  "body": "老师好，附件是我的实验报告，请查收。",
+  "reply_ref": "0123456789abcdef-42",
+  "reply_folder": "INBOX",
+  "attachments": ["实验报告.pdf"]
+}
+~~~
+
+预览和发送时都以只读方式核对原信邮件头。请核对 `preview.reply` 中的原信发件人、Reply-To、主题和实际收件人列表。工具只向明确列出的 to、cc、bcc 投递，不自动引用原信正文或转发原附件。邮件通过 In-Reply-To 和 References 关联原信，收件端是否合并显示取决于邮件客户端。原信缺失、标识失效或 Message-ID 无效时会停止提交。
 
 ## 查询与分页
 

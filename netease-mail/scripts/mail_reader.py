@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from datetime import date
 from email.errors import MessageError
+from email.parser import BytesHeaderParser
 
 from imapclient.exceptions import ProtocolError
 from imapclient.response_parser import parse_fetch_response
@@ -97,6 +98,39 @@ def metadata(fields, ref):
         flagged=None if flags is None else b"\\flagged" in flags,
     )
     return result
+
+
+MESSAGE_ID = re.compile(r"<[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]{1,180}@[a-zA-Z0-9.-]{1,180}>")
+
+
+def reply_context(client, prefix, ref, folder):
+    """Derive threading headers from the scoped message, never its envelope recipients."""
+    uid = parse_ref(ref, prefix)
+    query = "UID BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT MESSAGE-ID REFERENCES IN-REPLY-TO)]<0.65536>"
+    fields = fetch(client, [uid], query).get(uid, {})
+    raw = next((v for k, v in fields.items() if k.startswith(b"BODY[HEADER.FIELDS")), None)
+    if not isinstance(raw, bytes) or len(raw) >= 65536:
+        raise MailError("原邮件不存在或邮件头不完整，请重新搜索。")
+    source = BytesHeaderParser().parsebytes(raw)
+    ids = source.get_all("Message-ID", [])
+    parent = str(ids[0]).strip() if len(ids) == 1 else ""
+    if not MESSAGE_ID.fullmatch(parent):
+        raise MailError("原信没有唯一有效的 Message-ID，无法关联回复。可改为新邮件。")
+    # Copy only complete identifiers. Keep the root and recent ancestors of long threads.
+    chain = str(source.get("References") or source.get("In-Reply-To") or "").split()
+    refs = list(dict.fromkeys(item for item in chain if item != parent and MESSAGE_ID.fullmatch(item)))
+    if len(refs) > 10:
+        refs = refs[:1] + refs[-9:]
+    display = headers(raw)
+    return {
+        "ref": ref,
+        "folder": folder,
+        "from": display["from"],
+        "reply_to": display.get("reply-to", ""),
+        "subject": display["subject"],
+        "in_reply_to": parent,
+        "references": [*refs, parent],
+    }
 
 
 def page_start(cursor, signature, prefix, total):

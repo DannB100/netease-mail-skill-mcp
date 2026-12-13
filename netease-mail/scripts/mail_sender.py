@@ -1,4 +1,4 @@
-"""TLS-only student SMTP with single-use previews and explicit envelopes."""
+"""TLS-only student SMTP with single-use previews, verified attachments and explicit envelopes."""
 
 import hashlib
 import json
@@ -14,6 +14,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from pathlib import Path
 
+import mail_attachments
 from mail_reader import MailError
 
 STUDENT_DOMAIN = "stu.shmtu.edu.cn"
@@ -48,7 +49,9 @@ def student(sender):
     return sender
 
 
-def draft(sender, to, subject, body, cc=None, bcc=None):
+def validate_fields(
+    to, subject, body, cc=None, bcc=None, attachments=None, *, root=None, require_root=False
+):
     groups = [to, [] if cc is None else cc, [] if bcc is None else bcc]
     if not all(isinstance(g, list) for g in groups) or not to or sum(map(len, groups)) > 20:
         raise MailError("to、cc、bcc 须为地址列表，至少一位收件人，合计最多 20 人。")
@@ -65,7 +68,52 @@ def draft(sender, to, subject, body, cc=None, bcc=None):
         raise MailError("主题应为 1–200 个字符，不得包含换行或控制符。")
     if not isinstance(body, str) or not body.strip() or len(body) > 50000 or "\0" in body:
         raise MailError("请输入 1–50000 个字符的纯文本正文。")
-    return {"sender": student(sender), "to": to, "cc": cc, "bcc": bcc, "subject": subject, "body": body}
+
+    items = mail_attachments.validate_paths(attachments, root, require_root)
+    return to, cc, bcc, items
+
+
+def prepare(
+    sender, to, subject, body, cc=None, bcc=None, attachments=None, *, root=None, require_root=False
+):
+    to, cc, bcc, items = validate_fields(
+        to,
+        subject,
+        body,
+        cc=cc,
+        bcc=bcc,
+        attachments=attachments,
+        root=root,
+        require_root=require_root,
+    )
+    sender = student(sender)
+    metas, payloads = mail_attachments.load(items, root, require_root)
+    message = {
+        "sender": sender,
+        "to": to,
+        "cc": cc,
+        "bcc": bcc,
+        "subject": subject,
+        "body": body,
+        "attachments": metas,
+    }
+    return message, payloads
+
+
+def draft(
+    sender, to, subject, body, cc=None, bcc=None, attachments=None, *, root=None, require_root=False
+):
+    return prepare(
+        sender,
+        to,
+        subject,
+        body,
+        cc=cc,
+        bcc=bcc,
+        attachments=attachments,
+        root=root,
+        require_root=require_root,
+    )[0]
 
 
 def ticket_path(message, token):
@@ -105,7 +153,10 @@ def consume(message, confirmation):
         raise MailError(INVALID)
 
 
-def encode(message):
+def encode(message, payloads=()):
+    expected = message.get("attachments", ())
+    if len(payloads) != len(expected):
+        raise MailError(INVALID)
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = message["sender"]
     msg["To"] = ", ".join(message["to"])
@@ -114,11 +165,23 @@ def encode(message):
     msg["Subject"] = message["subject"]
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=STUDENT_DOMAIN)
+    if reply := message.get("reply"):
+        msg["In-Reply-To"] = reply["in_reply_to"]
+        msg["References"] = " ".join(reply["references"])
     msg.set_content(message["body"], charset="utf-8", cte="base64")
+    for meta, (name, maintype, subtype, raw) in zip(expected, payloads, strict=True):
+        if (
+            meta["name"] != name
+            or meta["size"] != len(raw)
+            or meta["content_type"] != f"{maintype}/{subtype}"
+            or meta["sha256"] != hashlib.sha256(raw).hexdigest()
+        ):
+            raise MailError(INVALID)
+        msg.add_attachment(raw, maintype=maintype, subtype=subtype, filename=name)
     return msg.as_bytes(), str(msg["Message-ID"])
 
 
-def submit(account, message=None, confirmation=None):
+def submit(account, message=None, confirmation=None, payloads=()):
     sender, code = account
     sender = student(sender)
     if not re.fullmatch(r"[!-~]{1,256}", code):
@@ -126,7 +189,7 @@ def submit(account, message=None, confirmation=None):
     if message is not None:
         if message["sender"] != sender:
             raise MailError(INVALID)
-        wire, mid = encode(message)
+        wire, mid = encode(message, payloads)
         consume(message, confirmation)
     smtp = None
     transmitting = False
@@ -144,7 +207,12 @@ def submit(account, message=None, confirmation=None):
         transmitting = True
         if smtp.data(wire)[0] != 250:
             raise MailError("SMTP 未接受邮件，请检查发信限制。")
-        return {"accepted": True, "message_id": mid, "recipient_count": len(recipients)}
+        return {
+            "accepted": True,
+            "message_id": mid,
+            "recipient_count": len(recipients),
+            "attachment_count": len(payloads),
+        }
     except smtplib.SMTPAuthenticationError:
         raise MailError("SMTP 登录失败，请检查客户端授权密码和学校邮箱 SMTP 权限。") from None
     except smtplib.SMTPDataError:

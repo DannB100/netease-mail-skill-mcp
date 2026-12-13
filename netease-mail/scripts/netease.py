@@ -22,6 +22,7 @@ from mail_reader import (
     criteria,
     parse_ref,
     read_messages,
+    reply_context,
     search_page,
 )
 
@@ -205,30 +206,89 @@ def check_smtp():
     return mail_sender.submit(credentials())
 
 
-def preview_mail(to, subject, body, cc=None, bcc=None):
-    sender, _ = credentials()
-    return mail_sender.preview(mail_sender.draft(sender, to, subject, body, cc, bcc))
-
-
-def send_mail(to, subject, body, confirmation, cc=None, bcc=None):
+def _outgoing(to, subject, body, cc, bcc, attachments, reply_ref, reply_folder, root, require_root):
+    if not isinstance(reply_folder, str) or not isinstance(reply_ref, str):
+        raise MailError("回复标识和文件夹名称须为字符串。")
+    if reply_ref:
+        parse_ref(reply_ref)
+    elif reply_folder != "INBOX":
+        raise MailError("指定原信文件夹时必须传入 reply_ref。")
+    options = {
+        "cc": cc,
+        "bcc": bcc,
+        "attachments": attachments,
+        "root": root,
+        "require_root": require_root,
+    }
+    mail_sender.validate_fields(to, subject, body, **options)
     account = credentials()
-    message = mail_sender.draft(account[0], to, subject, body, cc, bcc)
-    return mail_sender.submit(account, message, confirmation)
+    message, payloads = mail_sender.prepare(account[0], to, subject, body, **options)
+    if reply_ref:
+        with inbox(account=account, folder=reply_folder) as (client, prefix, _):
+            message["reply"] = reply_context(client, prefix, reply_ref, reply_folder)
+    return account, message, payloads
+
+
+def preview_mail(
+    to,
+    subject,
+    body,
+    cc=None,
+    bcc=None,
+    attachments=None,
+    *,
+    reply_ref="",
+    reply_folder="INBOX",
+    root=None,
+    require_root=False,
+):
+    _, message, _ = _outgoing(
+        to, subject, body, cc, bcc, attachments, reply_ref, reply_folder, root, require_root
+    )
+    return mail_sender.preview(message)
+
+
+def send_mail(
+    to,
+    subject,
+    body,
+    confirmation,
+    cc=None,
+    bcc=None,
+    attachments=None,
+    *,
+    reply_ref="",
+    reply_folder="INBOX",
+    root=None,
+    require_root=False,
+):
+    account, message, payloads = _outgoing(
+        to, subject, body, cc, bcc, attachments, reply_ref, reply_folder, root, require_root
+    )
+    return mail_sender.submit(account, message, confirmation, payloads)
 
 
 def compose(confirmation=None):
     try:
-        obj = json.loads(sys.stdin.buffer.read(512001).decode("utf-8-sig"))
+        data = sys.stdin.buffer.read(512001)
+        if len(data) > 512000:
+            raise MailError("输入的 JSON 超过 512000 字节，请缩短正文或附件路径。")
+        obj = json.loads(data.decode("utf-8-sig"))
         if not isinstance(obj, dict) or not {"to", "subject", "body"} <= obj.keys() <= {
             "to",
             "subject",
             "body",
             "cc",
             "bcc",
+            "attachments",
+            "reply_ref",
+            "reply_folder",
         }:
             raise ValueError
     except (ValueError, RecursionError):
-        raise MailError("请从标准输入提供 UTF-8 JSON，包含 to、subject、body，可选 cc、bcc。") from None
+        raise MailError(
+            "请提供 UTF-8 JSON，包含 to、subject、body，可选 cc、bcc、attachments、reply_ref、reply_folder。"
+        ) from None
     if confirmation is None:
         return preview_mail(**obj)
     return send_mail(**obj, confirmation=confirmation)

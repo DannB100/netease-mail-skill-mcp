@@ -62,7 +62,7 @@ def headers(raw):
     fields = {}
     for key, value in msg.raw_items():
         key = key.lower()
-        if key in ("from", "subject", "date", "to", "cc") and key not in fields:
+        if key in ("from", "subject", "date", "to", "cc", "reply-to") and key not in fields:
             decoded = decode_bytes(value.encode("ascii", "surrogateescape"))
             fields[key] = clean_line(decode_words(decoded))
     return {"from": "", "subject": "", "date": "", **fields}
