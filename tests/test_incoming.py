@@ -147,7 +147,7 @@ class IncomingTests(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             saved = Path(result["saved_as"])
             self.assertEqual(saved.read_text(encoding="utf8"), "答辩地点：图书馆")
-            self.assertEqual(saved.parent, self.directory)
+            self.assertTrue(saved.parent.samefile(self.directory))
             self.assertIn(b"ZoneId=3", Path(str(saved) + ":Zone.Identifier").read_bytes())
             paths.append(saved)
         self.assertNotEqual(*paths)
@@ -169,6 +169,16 @@ class IncomingTests(unittest.TestCase):
             self.assertRaises(mail.MailError),
         ):
             mail_server.enable_incoming(self.directory)
+
+    def test_nested_directories_in_both_orders(self):
+        child = self.directory / "child"
+        child.mkdir()
+        for a, b in [(self.directory, child), (child, self.directory), (child, child.resolve())]:
+            with self.assertRaises(mail.MailError):
+                mail_server.separate_directory(a, b)
+        sibling = self.directory.parent / "outbox"
+        sibling.mkdir()
+        self.assertTrue(mail_server.separate_directory(sibling, self.directory).samefile(sibling))
 
     def test_ref_index_and_integrity(self):
         for index in (0, 2, 51):

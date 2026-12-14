@@ -98,17 +98,21 @@ def download_attachment(ref: str, index: int, folder: str = "INBOX") -> dict:
     )
 
 
+def separate_directory(directory, other):
+    root = mail_attachments.attachment_root(directory)
+    if other is not None:
+        other = mail_attachments.attachment_root(other)
+        if root.is_relative_to(other) or other.is_relative_to(root) or root.samefile(other):
+            raise mail.MailError("下载与发信附件目录必须独立，不能重叠。")
+    return root
+
+
 def enable_incoming(directory=None):
     global DOWNLOAD_DIR
     if directory is not None:
         if mail.mail_sender.read_only():
             raise mail.MailError("全局只读模式不支持 --download-dir。")
-        root = mail_attachments.attachment_root(directory)
-        if ATTACHMENT_DIR and (
-            root.is_relative_to(ATTACHMENT_DIR) or ATTACHMENT_DIR.is_relative_to(root)
-        ):
-            raise mail.MailError("下载与发信附件目录必须独立，不能重叠。")
-        DOWNLOAD_DIR = root
+        DOWNLOAD_DIR = separate_directory(directory, ATTACHMENT_DIR)
         server.add_tool(
             download_attachment,
             annotations=ToolAnnotations(
@@ -183,7 +187,7 @@ def send_mail(
 def enable_sending(attachment_dir=None):
     global ATTACHMENT_DIR
     mail.mail_sender.require_sending()
-    ATTACHMENT_DIR = None if attachment_dir is None else mail_attachments.attachment_root(attachment_dir)
+    ATTACHMENT_DIR = None if attachment_dir is None else separate_directory(attachment_dir, DOWNLOAD_DIR)
     server.add_tool(check_smtp, annotations=readonly)
     server.add_tool(
         preview_mail,
