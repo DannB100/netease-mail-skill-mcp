@@ -98,7 +98,7 @@ class Section:
     size: int
 
 
-def body_plan(structure):
+def body_plan(structure, attachments=None):
     """Return preferred body sections and names. Never descend into attached messages."""
     names = []
 
@@ -123,6 +123,20 @@ def body_plan(structure):
         name = name or parameter(params, "name")
         if name and len(names) < 50:
             names.append(clean_line(decode_words(name), 256))
+            if attachments is not None:
+                # Preserve the public name order. Only leaf parts may be fetched.
+                leaf = not multipart and kind != b"MESSAGE" and len(node) >= 7
+                attachments.append(
+                    {
+                        "index": len(names),
+                        "name": names[-1],
+                        "content_type": (kind + b"/" + subtype).decode("ascii", "replace").lower(),
+                        "encoded_bytes": node[6] if leaf and isinstance(node[6], int) else None,
+                        "number": (number or "1") if leaf else None,
+                        "encoding": node[5] if leaf else None,
+                        "charset": parameter(params, "charset") if leaf else "",
+                    }
+                )
         if attached or name:
             return []
         if multipart:

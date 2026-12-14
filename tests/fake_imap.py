@@ -96,7 +96,9 @@ class Server(imaplib.IMAP4):
         return b"* SEARCH " + b" ".join(found) + b"\r\n"
 
     def fetch_items(self, command):
-        assert b"BODY.PEEK[" in command and b"BODY.PEEK[]" not in command
+        assert (
+            b"BODY.PEEK[" in command or command.endswith(b"(UID BODYSTRUCTURE)")
+        ) and b"BODY.PEEK[]" not in command
         requested = command.split()[2].split(b",")
         response = bytearray()
         for uid in reversed(requested):
@@ -122,6 +124,8 @@ class Server(imaplib.IMAP4):
                 response.extend(marker + literal(header[:65536]))
                 if b"BODYSTRUCTURE" in command:
                     response.extend(b" BODYSTRUCTURE " + msg.structure)
+            elif b"BODYSTRUCTURE" in command:
+                response.extend(b"BODYSTRUCTURE " + msg.structure)
             else:
                 match = re.search(rb"BODY\.PEEK\[([\d.]+)\]<0\.(\d+)>", command)
                 section = match[1]

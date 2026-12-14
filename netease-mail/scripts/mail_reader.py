@@ -16,6 +16,7 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 MAX_SECTION = 4 * 1024 * 1024
 BATCH_SECTION = 512 * 1024
 MAX_SCAN = 200
+MAX_BODY_SCAN = 20
 MAX_UID = 2**32 - 1
 BAD_FORMAT = (ValueError, TypeError, IndexError, AttributeError, RecursionError, MessageError)
 
@@ -106,7 +107,9 @@ MESSAGE_ID = re.compile(r"<[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]{1,180}@[a-zA-Z0-9.
 def reply_context(client, prefix, ref, folder):
     """Derive threading headers from the scoped message, never its envelope recipients."""
     uid = parse_ref(ref, prefix)
-    query = "UID BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT MESSAGE-ID REFERENCES IN-REPLY-TO)]<0.65536>"
+    query = (
+        "UID BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT MESSAGE-ID REFERENCES IN-REPLY-TO)]<0.65536>"
+    )
     fields = fetch(client, [uid], query).get(uid, {})
     raw = next((v for k, v in fields.items() if k.startswith(b"BODY[HEADER.FIELDS")), None)
     if not isinstance(raw, bytes) or len(raw) >= 65536:
@@ -144,17 +147,39 @@ def page_start(cursor, signature, prefix, total):
     return min(total, int(match[2])), int(match[3])
 
 
+def match_excerpt(text, needle):
+    """Match collapsed whitespace and folded case while returning the original spelling."""
+    visible = " ".join(text.split())
+    folded = visible.casefold()
+    start = folded.find(needle)
+    if start < 0:
+        return None
+    if len(folded) != len(visible):
+        n = 0
+        for i, char in enumerate(visible):
+            n += len(char.casefold())
+            if n > start:
+                start = i
+                break
+    return visible[max(0, start - 60) : start + min(256, len(needle)) + 80]
+
+
 def search_page(
-    client, prefix, total, args, sender, subject, limit, cursor, recipient="", show_to=False
+    client, prefix, total, args, sender, subject, limit, cursor, recipient="", show_to=False, body=""
 ):
     """Bound SEARCH replies by sequence range and guard against page drift with UIDs."""
     sender, subject, recipient = sender.casefold(), subject.casefold(), recipient.casefold()
-    signature = hashlib.sha256(
-        json.dumps([prefix, args, sender, subject, recipient]).encode()
-    ).hexdigest()[:16]
+    needle = " ".join(body.split()).casefold()
+    filters = [prefix, args, sender, subject, recipient]
+    if needle:
+        filters.append(needle)
+        if "-" in cursor:
+            raise MailError("正文搜索需要使用相同条件返回的翻页标识。")
+    signature = hashlib.sha256(json.dumps(filters).encode()).hexdigest()[:16]
     high, ceiling = page_start(cursor, signature, prefix, total)
     rows = []
     scanned = missing = 0
+    body_scanned = partial = 0
 
     def finish():
         more = high > 0 and ceiling > 1
@@ -162,6 +187,7 @@ def search_page(
             "messages": rows,
             "scanned": scanned,
             "missing": missing,
+            **({"body_scanned": body_scanned, "partial_bodies": partial} if needle else {}),
             "next_cursor": f"{signature}.{high}.{ceiling}" if more else None,
         }
 
@@ -185,22 +211,53 @@ def search_page(
             size = 25 if sender or subject or recipient else min(25, limit - len(rows))
             batch = ids[pos : pos + min(size, MAX_SCAN - scanned)]
             fetched = fetch(client, batch, header_query(show_to or recipient))
+            matches = {}
+            for uid in batch:
+                try:
+                    row = metadata(fetched.get(uid, {}), f"{prefix}-{uid}")
+                except BAD_FORMAT:
+                    matches[uid] = None
+                    continue
+                if (
+                    sender in row["from"].casefold()
+                    and subject in row["subject"].casefold()
+                    and any(recipient in row.get(field, "").casefold() for field in ("to", "cc"))
+                ):
+                    matches[uid] = row
+            texts = {}
+            pending = [r["ref"] for r in matches.values() if r] if needle else []
             for uid in batch:
                 pos += 1
                 scanned += 1
                 ceiling = uid
                 fields = fetched.get(uid, {})
-                try:
-                    row = metadata(fields, f"{prefix}-{uid}")
-                    if (
-                        sender in row["from"].casefold()
-                        and subject in row["subject"].casefold()
-                        and any(recipient in row.get(field, "").casefold() for field in ("to", "cc"))
-                    ):
-                        rows.append(row)
-                except BAD_FORMAT:
+                row = matches.get(uid)
+                if uid in matches and not row:
                     missing += 1
-                if len(rows) >= limit or scanned >= MAX_SCAN:
+                elif row and not needle:
+                    rows.append(row)
+                elif row:
+                    if row["ref"] not in texts:
+                        count = min(10, MAX_BODY_SCAN - body_scanned, limit - len(rows))
+                        group, pending = pending[:count], pending[count:]
+                        texts = {
+                            result["ref"]: result
+                            for result in read_messages(
+                                client, prefix, group, 0, MAX_SECTION, cap=BATCH_SECTION
+                            )
+                        }
+                    body_scanned += 1
+                    record = texts[row["ref"]]
+                    if not record["ok"]:
+                        missing += 1
+                    else:
+                        partial += int(record["partial_message"] or record["next_offset"] is not None)
+                        excerpt = match_excerpt(record["body"], needle)
+                        if excerpt is not None:
+                            row["snippet"] = excerpt
+                            row["partial_message"] = record["partial_message"]
+                            rows.append(row)
+                if len(rows) >= limit or scanned >= MAX_SCAN or body_scanned >= MAX_BODY_SCAN:
                     # Sequence numbers of existing messages can decrease after
                     # EXPUNGE. New messages cannot displace a lower UID upward.
                     if pos == len(ids):
@@ -212,10 +269,10 @@ def search_page(
     return finish()
 
 
-def read_messages(client, prefix, refs, offset, max_chars, show_to=False):
+def read_messages(client, prefix, refs, offset, max_chars, show_to=False, *, cap=None):
     """Share the metadata fetch and group messages by the selected MIME section."""
     uids = [parse_ref(ref, prefix) for ref in refs]
-    cap = MAX_SECTION if len(refs) == 1 else BATCH_SECTION
+    cap = cap or (MAX_SECTION if len(refs) == 1 else BATCH_SECTION)
     records = {}
     plans = {}
 
@@ -241,11 +298,16 @@ def read_messages(client, prefix, refs, offset, max_chars, show_to=False):
             fail(uid, "找不到此邮件，可能已移动或删除。")
             continue
         try:
-            choices, names = body_plan(fields.get(b"BODYSTRUCTURE"))
+            attachments = []
+            choices, names = body_plan(fields.get(b"BODYSTRUCTURE"), attachments)
             records[uid] = {
                 "ok": True,
                 **metadata(fields, ref),
                 "attachment_names": names,
+                "attachments": [
+                    {k: a[k] for k in ("index", "name", "content_type", "encoded_bytes")}
+                    for a in attachments
+                ],
                 "body": "",
                 "body_status": "no_text",
                 "next_offset": None,

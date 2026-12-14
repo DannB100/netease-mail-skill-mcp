@@ -345,6 +345,9 @@ class LocalTests(unittest.TestCase):
         tail = cli("read", refs[1], "--folder", "已发送", "--offset", "4")
         self.assertEqual(tail["body"], "\n明天确认")
         self.assertFalse(cli("read", refs[0], expected=1)["ok"])
+        ref = cli("search", "--body", "项目交付", "--limit", "1")["messages"][0]["ref"]
+        self.assertIn("项目报告", cli("read-attachment", ref, "1")["text"])
+        self.assertIn("只读", cli("check-smtp", expected=1)["error"])
 
     def test_mcp_through_offline_mailbox(self):
         async def exercise():
@@ -374,6 +377,10 @@ class LocalTests(unittest.TestCase):
                 self.assertEqual(first["body"], "项目交付")
                 rest = await call("read_mail", ref=first["ref"], offset=first["next_offset"])
                 self.assertEqual(rest["body"], "\n明天确认")
+                hits = await call("search_mail", body="明天确认", limit=1)
+                self.assertIn("明天确认", hits["messages"][0]["snippet"])
+                text = await call("read_attachment", ref=hits["messages"][0]["ref"], index=1)
+                self.assertIn("模拟附件", text["text"])
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 

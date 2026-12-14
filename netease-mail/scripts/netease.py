@@ -10,6 +10,7 @@ import sys
 from contextlib import contextmanager
 
 import mail_accounts
+import mail_incoming
 import mail_providers
 import mail_sender
 import win32cred  # noqa: F401 - setup compatibility
@@ -145,7 +146,10 @@ def search(
     folder="INBOX",
     flagged=False,
     recipient="",
+    body="",
 ):
+    if len(body) > 256 or (body and not body.strip()):
+        raise MailError("正文关键词须为 1–256 个字符，不能全为空白。")
     if not 1 <= limit <= 50:
         raise MailError("每页允许返回 1 到 50 封邮件。")
     if len(cursor) > 64 or max(len(sender), len(subject), len(recipient)) > 1024:
@@ -162,6 +166,7 @@ def search(
             limit,
             cursor,
             recipient=recipient,
+            body=body,
             show_to=folder.upper() != "INBOX",
         )
         return {"folder": folder, **page}
@@ -190,6 +195,29 @@ def read_many(refs, max_chars=2000, folder="INBOX"):
     with inbox(folder=folder) as (client, prefix, _):
         messages = read_messages(client, prefix, refs, 0, max_chars, show_to=folder.upper() != "INBOX")
         return {"folder": folder, "messages": messages, "failed": sum(not m["ok"] for m in messages)}
+
+
+def _receive(ref, index, folder, extract):
+    parse_ref(ref)
+    if type(index) is not int or not 1 <= index <= 50:
+        raise MailError("附件编号须为 1–50。")
+    with inbox(folder=folder) as (client, prefix, _):
+        return mail_incoming.receive(client, prefix, ref, index, extract=extract)
+
+
+def read_attachment(ref, index, folder="INBOX", offset=0, max_chars=8000):
+    if not 0 <= offset < 200000 or not 1 <= max_chars <= 30000:
+        raise MailError("附件文本偏移量或长度超出范围。")
+    part = _receive(ref, index, folder, True)
+    return {"folder": folder, **mail_incoming.text_page(part, offset, max_chars)}
+
+
+def download_attachment(ref, index, directory, folder="INBOX"):
+    if mail_sender.read_only():
+        raise MailError("当前为全局只读模式，禁止写入附件。")
+    root = mail_incoming.attachment_root(directory)
+    part = _receive(ref, index, folder, False)
+    return {"folder": folder, **mail_incoming.save(part, root)}
 
 
 def check_smtp():
@@ -317,6 +345,7 @@ def main():
     s.add_argument("--sender", default="", help="发件人名称或地址子串")
     s.add_argument("--recipient", default="", help="收件人或抄送人名称、地址子串")
     s.add_argument("--subject", default="", help="主题子串")
+    s.add_argument("--body", default="", help="正文关键词，每页最多检查 20 封候选正文")
     s.add_argument("--cursor", default="", help="上次搜索的 next_cursor")
     s.add_argument("--limit", type=int, default=10, help="每页 1–50 封")
     r = sub.add_parser("read", help="读取单封邮件的正文和附件名")
@@ -328,7 +357,17 @@ def main():
     batch.set_defaults(action=read_many)
     batch.add_argument("refs", nargs="+")
     batch.add_argument("--max-chars", type=int, default=2000, help="每封最多 3000 字符")
-    for command in (s, r, batch):
+    extract = sub.add_parser("read-attachment", help="提取指定附件文本，不保存文件")
+    extract.set_defaults(action=read_attachment)
+    extract.add_argument("--offset", type=int, default=0)
+    extract.add_argument("--max-chars", type=int, default=8000)
+    download = sub.add_parser("download-attachment", help="保存指定附件到已有的独立本地目录")
+    download.set_defaults(action=download_attachment)
+    download.add_argument("--directory", required=True, help="专用目录的绝对路径")
+    for command in (extract, download):
+        command.add_argument("ref")
+        command.add_argument("index", type=int, help="read 返回的附件编号，从 1 开始")
+    for command in (s, r, batch, extract, download):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     result = run(**vars(parser.parse_args()))
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")

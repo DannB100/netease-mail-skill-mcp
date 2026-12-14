@@ -1,8 +1,10 @@
 # 网易邮箱助手
 
-Windows 上的网易邮箱 Skill 和本地 stdio MCP。用同一套工具查收邮件、批量阅读、回复、抄送、密送和发送附件。支持保存多个账号，一次操作使用一个默认账号。独立项目，与网易及相关学校无官方隶属关系。
+[English](README.en.md) · [Windows 测试](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml)
 
-> 发信需要本人在本机窗口逐次确认。MCP 默认仅提供读信工具。账号须已开启 IMAP，发信还需要 SMTP 权限。暂不读取收到的附件内容，也不提供正文全文搜索。
+Windows 上的网易邮箱 Skill 和本地 stdio MCP。按发件人、主题或正文找信，批量阅读，提取指定附件中的文字，回复并发送文件。支持保存多个账号，一次操作使用一个默认账号。独立项目，与网易及相关学校无官方隶属关系。
+
+> 发信需要本人在本机窗口逐次确认。MCP 默认仅提供读信工具。账号须已开启 IMAP，发信还需要 SMTP 权限。普通搜索和读信不会下载附件。需要读取收件附件时，按邮件标识和附件编号单独操作。
 
 [安全与隐私](SECURITY.md) · [参与开发](CONTRIBUTING.md)
 
@@ -27,7 +29,7 @@ Windows 上的网易邮箱 Skill 和本地 stdio MCP。用同一套工具查收�
 
 使用 Windows 和带 Tk、pip 的 Python 3.11 或更新版本，推荐 Python 3.12。请先完整解压下载的项目。
 
-1. 双击 **[安装或更新技能.cmd](安装或更新技能.cmd)**。它会为当前用户安装 IMAPClient 和 pywin32，复制技能到 `%CODEX_HOME%\skills\netease-mail`。未设置 CODEX_HOME 时使用 `%USERPROFILE%\.codex`。更新时会将即将被覆盖的文件备份到同一 Codex 目录下的 `backups\netease-mail`，保留其他文件和账号配置。
+1. 双击 **[安装或更新技能.cmd](安装或更新技能.cmd)**。它会为当前用户安装 IMAPClient、pywin32、pypdf 和 defusedxml，复制技能到 `%CODEX_HOME%\skills\netease-mail`。未设置 CODEX_HOME 时使用 `%USERPROFILE%\.codex`。更新时会将即将被覆盖的文件备份到同一 Codex 目录下的 `backups\netease-mail`，保留其他文件和账号配置。
 2. 在邮箱网页版开启 IMAP 和需要使用的 SMTP 服务，并生成客户端授权密码。
    - **网易企业邮或高校自定义域名**。在客户端设置页核对服务器地址，使用上表中的相应预设。
    - **上海海事大学学生邮箱**。从[学校邮箱入口](https://mail.stu.shmtu.edu.cn/)登录，在「设置 → 客户端设置」中查看 IMAP 和客户端授权密码选项。填写完整的 `学号@stu.shmtu.edu.cn` 后，配置窗口会显示 `imaphz.qiye.163.com`、SSL/TLS 和端口 993。请核对与学校页面提供的参数一致后再验证。
@@ -39,7 +41,9 @@ Windows 上的网易邮箱 Skill 和本地 stdio MCP。用同一套工具查收�
 
 > 在已发送中找上周发给或抄送给李四的合同邮件，按时间整理各封的关键变化。
 
-> 列出最近 5 封标星邮件的标题和收件时间，不用读正文。
+> 找出上周正文提到“答辩时间”的邮件，列出命中片段和发件人。
+
+> 读取这封邮件的第二个 PDF 附件，整理截止日期和提交要求，不保存文件。
 
 只使用 MCP 时可跳过安装 Skill，先按下方说明准备虚拟环境，再配置邮箱。
 
@@ -80,22 +84,42 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | --- | --- | --- |
 | check_inbox | check | 测试已保存的账号，获取收件箱总数 |
 | list_folders | folders | 列出可选的文件夹名称和服务器提供的角色 |
-| search_mail | search | 按文件夹、收件日期、未读、标星、发件人、收件人或主题筛选邮件头 |
+| search_mail | search | 按文件夹、日期、标记、地址、主题或正文关键词筛选邮件 |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
+| read_attachment | read-attachment | 提取一个指定附件的文本，默认未注册 |
+| download_attachment | download-attachment | 保存一个指定附件，不自动打开，默认未注册 |
+
+## 正文搜索和收件附件
+
+普通搜索只查邮件头。指定 `body` 后，先筛选邮件头，再在本机查找候选正文中的连续关键词。忽略大小写，连续空白折叠成一个空格。命中时只返回片段 `snippet`。搜索不含附件内容。
+
+~~~powershell
+$cli = ".\netease-mail\scripts\netease.py"
+python -X utf8 $cli search --body "答辩时间" --limit 5
+python -X utf8 $cli read "<ref>"
+python -X utf8 $cli read-attachment "<ref>" 2 --max-chars 3000
+python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
+~~~
+
+- 每页正文搜索最多检查 20 封候选邮件，每个正文部分最多取 512 KiB 传输数据。检查 `body_scanned`、`partial_bodies`、`missing` 和 `next_cursor`。有截断或缺失时可能漏掉命中。续查须保留原条件。
+- 将 `<ref>` 替换为搜索返回的标识，编号取自 read 的 `attachments[].index`，从 1 开始。非收件箱需一直传入相同的 `--folder`。读取时仅按编号提取，支持 PDF、DOCX、TXT、MD、CSV。使用 `--offset` 传入返回的 `next_offset` 续读。
+- PDF 最多读取前 80 页，不含 OCR。DOCX 仅读取主文档，XML 上限 8 MiB。两者在独立进程内解析，限制为 15 秒和 384 MiB。最多保留 20 万字符，单次返回最多 3 万字符。请检查 `partial` 和 `text_status`。扫描件或加密文件可能无法提取。
+- 下载还支持 JPEG 和 PNG。单个附件传输编码后限 15 MiB，解码后限 10 MiB。目录必须是已存在的独立本地 NTFS 目录。保存时随机命名、保留扩展名并写入互联网来源标记，返回路径、原名、大小和 SHA-256。不会自动打开文件。
+- **MCP** 追加 `--enable-attachments` 即可读取附件文字。如需保存，再将 `--download-dir` 与专用目录绝对路径作为两个参数传入。下载目录与待发目录不得重叠。工具调用方无法传入输出路径。收件附件与 SMTP 可分别启用。
 
 ## 从默认账号发信
 
 所有受支持的邮箱都使用同一套发信流程。配置窗口验证 IMAP，check-smtp 单独检查 SMTP 登录，不发信。切换账号或服务区后，请重新搜索和预览。旧预览不能用于其他发件人或其他 SMTP 服务器。
 
-- 全局只读模式可在启动 CLI 或 MCP 的环境中设置 `NETEASE_MAIL_READ_ONLY=1`。开启后禁止 SMTP 登录、发信预览与提交，同时传入 `--enable-send` 会返回配置错误。此选项对继承该环境变量的工具进程生效。
+- 全局只读模式可在启动 CLI 或 MCP 的环境中设置 `NETEASE_MAIL_READ_ONLY=1`。开启后禁止 SMTP 登录、发信预览、提交和保存附件，同时传入 `--enable-send` 或 `--download-dir` 会返回配置错误。此选项对继承该环境变量的工具进程生效。
 - 每次提交前会在 Windows 桌面显示发件人、服务器、收件人、抄送、密送、主题、正文和附件摘要。只有本人核对后点击「确认发送」才会连接 SMTP。窗口不可用、取消、关闭或超时都会停止提交，须重新预览。远程无桌面环境可使用只读模式。
 - 预览令牌用于校验内容一致性。不要授权智能体操作确认窗口，也不要在命令行参数中放入授权码、正文或附件内容。
 
-MCP 默认只注册前五项只读工具。需要后三项时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
+MCP 默认只注册前五项只读工具。需要 SMTP 工具时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
 
 - **MCP 附件**。另加 `--attachment-dir` 和专用目录的绝对路径作为两个独立参数。请使用仅存放待发文件的本地文件夹。比如指定 `D:\MailOutbox` 后，传入 `["第一周/实验报告.pdf"]`。不配置该目录时仍可发纯文本邮件。
 - **命令行附件**。在下面的 PowerShell 哈希表里加一项 `attachments=@(".\实验报告.pdf")`。文件相对当前工作目录查找，也可提供绝对路径。
@@ -162,7 +186,15 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 
 ## 离线试用与测试
 
-安装依赖后，可以先用模拟邮箱试用。以下命令不会连接真实邮箱。最后一条命令运行完整测试，需要 MCP 依赖及 Windows 凭据管理器，测试仅写入并清理随机命名的临时测试凭据。
+安装依赖后，无需登录即可搜索模拟邮件并提取示例附件。模拟入口强制使用只读模式。
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+$sample = & $py -X utf8 tests\offline.py search --body "交付" --limit 1 | ConvertFrom-Json
+& $py -X utf8 tests\offline.py read-attachment $sample.messages[0].ref 1
+~~~
+
+以下命令也使用模拟邮箱。最后一条运行完整测试，需要 MCP 依赖及 Windows 凭据管理器。凭据集成测试仅写入并清理随机命名的临时测试凭据。
 
 ~~~powershell
 .\.venv\Scripts\python.exe -X utf8 tests\offline.py search --unread --subject "合同"

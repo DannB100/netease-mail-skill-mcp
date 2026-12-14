@@ -14,6 +14,8 @@ FILES = (
     "scripts/mail_accounts.py",
     "scripts/mail_content.py",
     "scripts/mail_attachments.py",
+    "scripts/mail_incoming.py",
+    "scripts/mail_extract.py",
     "scripts/mail_reader.py",
     "scripts/mail_sender.py",
     "scripts/netease.py",
@@ -74,7 +76,9 @@ def main():
     if sys.version_info < (3, 11):  # noqa: UP036 - report an actionable error on older Windows installs
         raise SystemExit("需要 Python 3.11 或更新版本，推荐 Python 3.12。")
     try:
+        import defusedxml.ElementTree  # noqa: F401
         import imapclient.response_parser  # noqa: F401
+        import pypdf  # noqa: F401
         import win32cred  # noqa: F401
     except ImportError:
         raise SystemExit("缺少运行依赖，请先运行安装或更新技能.cmd。") from None

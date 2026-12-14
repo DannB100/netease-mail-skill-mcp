@@ -23,8 +23,12 @@ TTL = 600
 INVALID = "预览已过期、已使用或内容发生变化，请重新预览。"
 
 
+def read_only():
+    return os.environ.get("NETEASE_MAIL_READ_ONLY", "").strip().casefold() not in ("", "0", "false", "off")
+
+
 def require_sending():
-    if os.environ.get("NETEASE_MAIL_READ_ONLY", "").strip().casefold() not in ("", "0", "false", "off"):
+    if read_only():
         raise MailError("已启用全局只读模式，不允许 SMTP 或发信预览。")
 
 
