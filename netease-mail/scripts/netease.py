@@ -10,6 +10,7 @@ import sys
 from contextlib import contextmanager
 
 import mail_accounts
+import mail_digest
 import mail_incoming
 import mail_providers
 import mail_sender
@@ -18,6 +19,7 @@ from imapclient.imap_utf7 import decode as decode_folder
 from imapclient.imap_utf7 import encode as encode_folder
 from imapclient.response_parser import parse_response
 from mail_reader import (
+    BATCH_SECTION,
     MAX_SECTION,
     MailError,
     checked,
@@ -197,6 +199,45 @@ def read_many(refs, max_chars=2000, folder="INBOX"):
         return {"folder": folder, "messages": messages, "failed": sum(not m["ok"] for m in messages)}
 
 
+def digest(unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor=""):
+    if not isinstance(unread, bool):
+        raise MailError("unread 参数须为布尔值。")
+    if type(limit) is not int or not 1 <= limit <= mail_digest.MAX_LIMIT:
+        raise MailError(f"收件摘要支持 1 到 {mail_digest.MAX_LIMIT} 封邮件。")
+    if not isinstance(cursor, str) or len(cursor) > 64 or "-" in cursor:
+        raise MailError("请使用相同筛选条件下的摘要翻页标识。")
+    mailbox_name(folder)
+    args = criteria(unread, "", "", False)
+    show_to = folder.upper() != "INBOX"
+    with inbox(folder=folder) as (client, prefix, total):
+        page = search_page(client, prefix, total, args, "", "", limit, cursor, show_to=show_to)
+        rows = page["messages"]
+        refs = [row["ref"] for row in rows]
+        records = []
+        for start in range(0, len(refs), 10):
+            records.extend(
+                read_messages(
+                    client,
+                    prefix,
+                    refs[start : start + 10],
+                    0,
+                    mail_digest.DIGEST_MAX_CHARS,
+                    show_to=show_to,
+                    cap=BATCH_SECTION,
+                )
+            )
+    result = mail_digest.build_digest(
+        rows,
+        records,
+        folder=folder,
+        unread_only=unread,
+        limit=limit,
+        scanned=page["scanned"],
+        missing=page["missing"],
+    )
+    return {**result, "next_cursor": page["next_cursor"]}
+
+
 def _receive(ref, index, folder, extract):
     parse_ref(ref)
     if type(index) is not int or not 1 <= index <= 50:
@@ -357,6 +398,16 @@ def main():
     batch.set_defaults(action=read_many)
     batch.add_argument("refs", nargs="+")
     batch.add_argument("--max-chars", type=int, default=2000, help="每封最多 3000 字符")
+    d = sub.add_parser("digest", help="按本地规则只读生成收件摘要、分类与候选待办")
+    d.set_defaults(action=digest)
+    d.add_argument("--unread", action="store_true", help="只汇总未读邮件")
+    d.add_argument("--cursor", default="", help="原筛选条件下上一页返回的 next_cursor")
+    d.add_argument(
+        "--limit",
+        type=int,
+        default=mail_digest.DEFAULT_LIMIT,
+        help=f"汇总 1–{mail_digest.MAX_LIMIT} 封，默认 {mail_digest.DEFAULT_LIMIT} 封",
+    )
     extract = sub.add_parser("read-attachment", help="提取指定附件文本，不保存文件")
     extract.set_defaults(action=read_attachment)
     extract.add_argument("--offset", type=int, default=0)
@@ -367,7 +418,7 @@ def main():
     for command in (extract, download):
         command.add_argument("ref")
         command.add_argument("index", type=int, help="read 返回的附件编号，从 1 开始")
-    for command in (s, r, batch, extract, download):
+    for command in (s, r, batch, d, extract, download):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     result = run(**vars(parser.parse_args()))
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")

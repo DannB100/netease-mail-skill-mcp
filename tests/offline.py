@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from fake_imap import Server, literal, sample_box
+from fake_imap import Server, literal, sample, sample_box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "netease-mail" / "scripts"))
 import netease as mail
@@ -14,6 +14,7 @@ import netease as mail
 
 def main():
     box = sample_box()
+    box[7] = sample("周报", "请于下周五 17 点前提交周报。无需回复本邮件。")
     notice = box[9]
     content = base64.b64encode("模拟附件：请于周五前提交项目报告。".encode())
     notice.structure = (

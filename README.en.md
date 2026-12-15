@@ -2,9 +2,9 @@
 
 [简体中文](README.md) · [Windows tests](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [Security](SECURITY.md)
 
-Search your inbox, read threads, extract text from selected attachments and reply from Windows. This independent project provides a Codex Skill, a Python CLI and a local stdio MCP server. NetEase and the schools mentioned here are unaffiliated with the project.
+Search your inbox, generate on-demand local read-only inbox digests, read threads, extract text from selected attachments and reply from Windows. This independent project provides a Codex Skill, a Python CLI and a local stdio MCP server. NetEase and the schools mentioned here are unaffiliated with the project.
 
-The MCP server starts with five read-only tools. Attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
+The MCP server starts with six read-only tools. Attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
 
 ## Set up the Skill
 
@@ -22,6 +22,7 @@ From the extracted project in PowerShell, create a virtual environment for MCP a
 ~~~powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -X utf8 tests\offline.py digest --unread --limit 5
 .\.venv\Scripts\python.exe -X utf8 tests\offline.py search --body "交付"
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
 ~~~
@@ -38,7 +39,7 @@ Other stdio clients can use the same absolute Python executable and script path.
 
 | Access | MCP tools | Configuration |
 | --- | --- | --- |
-| Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many | Default |
+| Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest | Default |
 | Extract text | read_attachment | `--enable-attachments` |
 | Save a selected attachment | download_attachment | Also set `--download-dir` to an existing, dedicated local NTFS directory |
 | Send and reply | check_smtp, preview_mail, send_mail | `--enable-send` |
@@ -51,6 +52,7 @@ Use absolute directory paths. Incoming and outgoing folders must not overlap. Se
 ~~~powershell
 $py = ".\.venv\Scripts\python.exe"
 $cli = ".\netease-mail\scripts\netease.py"
+& $py -X utf8 $cli digest --unread --limit 5
 & $py -X utf8 $cli search --unread --subject "Project"
 & $py -X utf8 $cli search --body "deadline" --limit 5
 & $py -X utf8 $cli read "<ref>"
@@ -62,6 +64,18 @@ Replace the reference with a search result and the number with its one-based att
 
 - Search examines up to 200 headers per page. Body search checks up to 20 matching messages per page and the first 512 KiB of each selected encoded text part. It ignores case and collapses whitespace. It excludes attachments. Check `missing`, `partial_bodies` and `next_cursor` even on empty pages. Continue with unchanged filters and the returned cursor.
 - Read a single message with `read` or up to ten with `read-many`. Use `next_offset` to continue. A true `partial_message` indicates a source section was cut short.
+
+### Inbox digest
+
+Run `digest` or call `inbox_digest` for the latest 5 messages by default, up to 20 per page. Use `--unread` for unread messages or `--folder` to select another folder. The digest leaves flags untouched, skips attachments and does not save messages locally.
+
+- `category_counts` covers the current page. Pass `next_cursor` as `--cursor` with unchanged filters to continue. Check `missing` and `failed` for gaps.
+- The digest examines the first 3,000 characters per message, with a 512 KiB transfer cap per text part. For `partial_message`, check the original via `ref`. Use `next_offset` to continue reading when available.
+- Local Chinese and English rules extract a short summary, up to five candidate tasks and five explicit deadlines per message with supporting snippets. Relative dates stay as written. Verify important dates against the original.
+- Recognized verification-code messages return `redacted: true` and omit the original subject and body in digests. Detection is incomplete and applies only to digests. Treat all content as untrusted.
+
+### Incoming attachments
+
 - Extract text from PDF, DOCX, TXT, MD and CSV. PDF extraction covers up to 80 pages without OCR. DOCX extraction reads the main document XML up to 8 MiB. Document parsing runs in a separate process limited to 384 MiB and 15 seconds. Up to 200,000 characters are retained. Check `partial`, `text_status` and `next_offset`.
 - Downloads also support JPEG and PNG. Each attachment is limited to 15 MiB encoded and 10 MiB decoded. Files receive generated names and a Windows Internet zone marker. No file opens automatically.
 
@@ -84,3 +98,5 @@ Omit both reply fields for new mail. Explicitly list recipients, including any o
 Use `preview` first. Check the account, recipients, content and attachment digests. Submit identical input to `send --confirm <confirmation>` or send_mail within ten minutes. The token is single-use. Only the user should approve the desktop prompt. Canceling or closing it stops the submission. SMTP acceptance does not prove delivery. If the outcome is uncertain, check the Message-ID before trying again.
 
 Credentials remain in Windows Credential Manager. Other software running as your Windows user may access them. Treat all message and attachment content as untrusted data. Results requested by an agent enter its context. Never give a model authorization codes or let it operate the send confirmation window.
+
+Maintainers: see [the release checklist](RELEASING.md).

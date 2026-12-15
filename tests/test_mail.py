@@ -426,7 +426,7 @@ class LocalTests(unittest.TestCase):
                 tools = (await session.list_tools()).tools
                 self.assertEqual(
                     {t.name for t in tools},
-                    {"check_inbox", "read_mail", "search_mail", "list_folders", "read_many"},
+                    {"check_inbox", "read_mail", "search_mail", "list_folders", "read_many", "inbox_digest"},
                 )
                 self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
                 result = await session.call_tool("search_mail", {"limit": 0})

@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [Windows 测试](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml)
 
-Windows 上的网易邮箱 Skill 和本地 stdio MCP。按发件人、主题或正文找信，批量阅读，提取指定附件中的文字，回复并发送文件。支持保存多个账号，一次操作使用一个默认账号。独立项目，与网易及相关学校无官方隶属关系。
+Windows 上的网易邮箱 Skill 和本地 stdio MCP。按发件人、主题或正文找信，批量阅读，按需生成本地只读收件摘要，提取指定附件中的文字，回复并发送文件。支持保存多个账号，一次操作使用一个默认账号。独立项目，与网易及相关学校无官方隶属关系。
 
 > 发信需要本人在本机窗口逐次确认。MCP 默认仅提供读信工具。账号须已开启 IMAP，发信还需要 SMTP 权限。普通搜索和读信不会下载附件。需要读取收件附件时，按邮件标识和附件编号单独操作。
 
@@ -87,6 +87,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | search_mail | search | 按文件夹、日期、标记、地址、主题或正文关键词筛选邮件 |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
+| inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
 | check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
@@ -119,7 +120,7 @@ python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
 - 每次提交前会在 Windows 桌面显示发件人、服务器、收件人、抄送、密送、主题、正文和附件摘要。只有本人核对后点击「确认发送」才会连接 SMTP。窗口不可用、取消、关闭或超时都会停止提交，须重新预览。远程无桌面环境可使用只读模式。
 - 预览令牌用于校验内容一致性。不要授权智能体操作确认窗口，也不要在命令行参数中放入授权码、正文或附件内容。
 
-MCP 默认只注册前五项只读工具。需要 SMTP 工具时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
+MCP 默认只注册前六项只读工具。需要 SMTP 工具时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
 
 - **MCP 附件**。另加 `--attachment-dir` 和专用目录的绝对路径作为两个独立参数。请使用仅存放待发文件的本地文件夹。比如指定 `D:\MailOutbox` 后，传入 `["第一周/实验报告.pdf"]`。不配置该目录时仍可发纯文本邮件。
 - **命令行附件**。在下面的 PowerShell 哈希表里加一项 `attachments=@(".\实验报告.pdf")`。文件相对当前工作目录查找，也可提供绝对路径。
@@ -171,6 +172,7 @@ $draft | python -X utf8 $cli send --confirm $result.confirmation
 $cli = ".\netease-mail\scripts\netease.py"
 python -X utf8 $cli check
 python -X utf8 $cli folders
+python -X utf8 $cli digest --unread --limit 5
 python -X utf8 $cli search --unread --flagged --limit 5
 python -X utf8 $cli search --since 2026-09-01 --before 2026-10-01 --sender "张三" --subject "合同"
 python -X utf8 $cli search --folder "已发送" --recipient "李四"
@@ -183,6 +185,15 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 - 每页最多筛查 200 封邮件头，返回 1–50 封。若 next_cursor 非空，继续用相同的筛选条件加 `--cursor "<next_cursor>"`，即使本页为空也可能有后续结果。missing 表示没读到的邮件头数。
 - 批量读取每封默认 2000 字符，最多 3000 字符。核对 failed 和每封的 ok。单封读取默认 8000 字符，每页最多 30000 字符。用返回的 next_offset 继续读取，避免重复。
 - 多封批量读取每个正文部分最多取 512 KiB，单封最多 4 MiB，按传输编码后的大小计算。partial_message 为真表示正文不完整，批量时可改用单封读取。body_status 为 no_text 表示无可用文本，empty 表示文本为空。若服务器无法提供有效邮件结构，会报告失败，不会改为下载整封邮件。
+
+### 收件摘要与待办
+
+可以直接问「最近 5 封未读邮件中，哪些需要我回复？列出截止时间和原文依据」。使用 `digest` 或 MCP 的 `inbox_digest`，默认读取 5 封，每页最多 20 封。可用 `--unread` 仅看未读，或用 `--folder` 指定文件夹。按需只读，不改已读状态，不下载附件，不在本地保存邮件。
+
+- `category_counts` 只统计当前页。若 `next_cursor` 有值，可用相同筛选条件加 `--cursor` 继续。检查 `missing` 和 `failed`，避免遗漏读取失败的邮件。
+- 每封最多分析前 3000 字符，每个正文部分最多读取 512 KiB。若 `partial_message` 为真，使用 `ref` 单独核对原文。若有 `next_offset`，可从该位置续读。
+- 本地中英文规则提取简短摘要、候选待办和明确提及的截止时间，每封最多各 5 条待办和时间。结果附原文片段，保留“下周五”等表述。规则可能漏判或误判，重要日期请核实。
+- 识别出验证码类邮件时，摘要隐藏主题和正文并返回 `redacted: true`。此保护仅适用于摘要，无法识别所有格式。邮件内容均视为不可信数据。
 
 ## 离线试用与测试
 
@@ -197,9 +208,12 @@ $sample = & $py -X utf8 tests\offline.py search --body "交付" --limit 1 | Conv
 以下命令也使用模拟邮箱。最后一条运行完整测试，需要 MCP 依赖及 Windows 凭据管理器。凭据集成测试仅写入并清理随机命名的临时测试凭据。
 
 ~~~powershell
+.\.venv\Scripts\python.exe -X utf8 tests\offline.py digest --unread --limit 5
 .\.venv\Scripts\python.exe -X utf8 tests\offline.py search --unread --subject "合同"
 .\.venv\Scripts\python.exe -X utf8 tests\offline.py folders
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 ~~~
 
 连接超时时请检查网络或代理能否访问 TCP 993 和对应 SMTP 端口。登录失败时请检查账号、IMAP 服务开关和客户端授权码。文件夹名称或标识失效时，请重新列出文件夹并搜索。
+
+维护者请见[发布前检查](RELEASING.md)。
