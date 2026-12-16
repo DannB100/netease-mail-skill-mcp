@@ -198,6 +198,80 @@ class SenderTests(unittest.TestCase):
         self.enterContext(patch.object(mail.imaplib, "IMAP4_SSL", side_effect=connect))
         return [m["ref"] for m in mail.search(folder=folder)["messages"]]
 
+    def test_draft_reply_then_append_edited_copy_without_smtp(self):
+        _, ref = self.conversation()
+        with (
+            patch.object(mail.imaplib.IMAP4, "append", return_value=("OK", [])) as append,
+            patch.object(mail.imaplib.IMAP4, "list", return_value=("OK", [b'(\\Drafts) "/" "Drafts"'])),
+        ):
+            result = mail_server.draft_reply(ref)
+            self.assertTrue(result["threaded"])
+            self.assertTrue(result["reply_to_ignored"])
+            self.assertFalse(result["sent"] or result["saved"])
+            append.assert_not_called()
+            fields = result["draft"]
+            self.assertEqual(fields["to"], ["test@example.org"])
+            fields["body"] = "谢谢老师，我需要核对一下。"
+            saved = mail_server.save_draft(**fields)
+            self.assertTrue(saved["saved"], saved)
+            self.assertFalse(saved["sent"])
+            append.assert_called_once()
+            folder, flags, _, wire = append.call_args.args
+            self.assertEqual((folder, flags), ('"Drafts"', r"(\Draft \Seen)"))
+            message = BytesParser(policy=policy.default).parsebytes(wire)
+            self.assertEqual(message["In-Reply-To"], "<m3@example.org>")
+            self.assertEqual(message["To"], "test@example.org")
+            self.assertEqual(message.get_content().strip(), fields["body"])
+            self.assertIsNone(message["Cc"])
+            self.assertIsNone(message["Bcc"])
+        self.connect.assert_not_called()
+        self.approve.assert_not_called()
+
+    def test_drafts_readonly_wrong_sender_and_ambiguous_folder(self):
+        _, ref = self.conversation()
+        with patch.object(mail.imaplib.IMAP4, "append") as append:
+            with patch.dict(os.environ, NETEASE_MAIL_READ_ONLY="1"):
+                fields = mail.draft_reply(ref)["draft"]
+                self.assertIn("只读", mail_server.save_draft(**fields)["error"])
+            self.assertIn(
+                "默认账号", mail_server.save_draft(**{**fields, "sender": "other@163.com"})["error"]
+            )
+            with patch.object(
+                mail, "_folders", return_value=[{"name": n, "roles": []} for n in ("Drafts", "草稿箱")]
+            ):
+                self.assertIn("唯一", mail_server.save_draft(**fields)["error"])
+            append.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_draft_unknown_result_no_retry(self):
+        self.conversation()
+        with (
+            patch.object(mail, "_folders", return_value=[{"name": "草稿箱", "roles": []}]),
+            patch.object(mail.imaplib.IMAP4, "append", side_effect=TimeoutError()) as append,
+        ):
+            result = mail_server.save_draft(
+                self.login.return_value[0], ["test@example.org"], "未发送", "正文"
+            )
+            self.assertIn("结果未知", result["error"])
+            append.assert_called_once()
+            self.assertEqual(append.call_args.args[0], mail.mailbox_name("草稿箱"))
+        self.connect.assert_not_called()
+
+    def test_draft_skip_automated_and_ambiguous_sources(self):
+        _, ref = self.conversation()
+        original = self.box[3].header
+        for header in (
+            b"From: other@example.org\r\n",
+            b"Auto-Submitted: auto-replied\r\n",
+            b"List-Id: <list.example.org>\r\n",
+        ):
+            self.box[3].header = header + original
+            self.assertFalse(mail_server.draft_reply(ref)["ok"])
+        self.box[3] = sample("登录验证码", "123456")
+        self.assertNotIn("123456", str(mail_server.draft_reply(ref)))
+        self.assertFalse(mail_server.draft_reply(ref)["ok"])
+        self.connect.assert_not_called()
+
     def test_threaded_reply_with_attachment(self):
         _, ref = self.conversation()
         mail_server.ATTACHMENT_DIR = self.outbox

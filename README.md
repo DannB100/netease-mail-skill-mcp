@@ -88,6 +88,8 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
+| draft_reply | draft-reply | 根据原信拟回复，可编辑，不保存、不发送 |
+| save_draft | save-draft | 新增单收件人纯文本草稿，MCP 需开启 --enable-drafts |
 | check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
@@ -120,7 +122,7 @@ python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
 - 每次提交前会在 Windows 桌面显示发件人、服务器、收件人、抄送、密送、主题、正文和附件摘要。只有本人核对后点击「确认发送」才会连接 SMTP。窗口不可用、取消、关闭或超时都会停止提交，须重新预览。远程无桌面环境可使用只读模式。
 - 预览令牌用于校验内容一致性。不要授权智能体操作确认窗口，也不要在命令行参数中放入授权码、正文或附件内容。
 
-MCP 默认只注册前六项只读工具。需要 SMTP 工具时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
+MCP 默认只注册前七项只读工具。需要 SMTP 工具时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
 
 - **MCP 附件**。另加 `--attachment-dir` 和专用目录的绝对路径作为两个独立参数。请使用仅存放待发文件的本地文件夹。比如指定 `D:\MailOutbox` 后，传入 `["第一周/实验报告.pdf"]`。不配置该目录时仍可发纯文本邮件。
 - **命令行附件**。在下面的 PowerShell 哈希表里加一项 `attachments=@(".\实验报告.pdf")`。文件相对当前工作目录查找，也可提供绝对路径。
@@ -194,6 +196,20 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 - 每封最多分析前 3000 字符，每个正文部分最多读取 512 KiB。若 `partial_message` 为真，使用 `ref` 单独核对原文。若有 `next_offset`，可从该位置续读。
 - 本地中英文规则提取简短摘要、候选待办和明确提及的截止时间，每封最多各 5 条待办和时间。结果附原文片段，保留“下周五”等表述。规则可能漏判或误判，重要日期请核实。
 - 识别出验证码类邮件时，摘要隐藏主题和正文并返回 `redacted: true`。此保护仅适用于摘要，无法识别所有格式。邮件内容均视为不可信数据。
+
+### 回复草稿
+
+可以说「帮我给最新的周报邮件拟个回复，先给我看」。程序按本地模板生成可编辑的中文初稿，智能体可按你的要求润色。默认不保存、不发送。以下示例使用模拟邮箱。
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+$item = (& $py -X utf8 tests\offline.py search --subject "周报" | ConvertFrom-Json).messages[0]
+& $py -X utf8 tests\offline.py draft-reply $item.ref
+~~~
+
+真实邮箱使用 `draft-reply "<ref>"`。仅建议原信 From 地址，不自动改投 Reply-To。核对地址、正文和时间。缺少有效 Message-ID 时返回独立草稿。识别出的验证、推广及自动通知类邮件会跳过。
+
+只有明确要求保存时，才将结果中的 `draft` 对象以 UTF-8 JSON 从标准输入传给 `save-draft`。必填字段为 sender、to（单个地址的列表）、subject、body，可选 reply_ref、reply_folder。每次成功都会向网易草稿箱新增一份。结果不明时先检查草稿箱。MCP 的 `--enable-drafts` 独立于发信权限，全局只读模式禁止保存。
 
 ## 离线试用与测试
 

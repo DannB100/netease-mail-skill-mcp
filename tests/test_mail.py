@@ -346,6 +346,11 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(tail["body"], "\n明天确认")
         self.assertFalse(cli("read", refs[0], expected=1)["ok"])
         ref = cli("search", "--body", "项目交付", "--limit", "1")["messages"][0]["ref"]
+        draft = cli("draft-reply", ref)
+        weekly = cli("search", "--subject", "周报")["messages"][0]["ref"]
+        self.assertIn("下周五 17 点", cli("draft-reply", weekly)["draft"]["body"])
+        self.assertFalse(draft["saved"] or draft["sent"] or draft["threaded"])
+        self.assertEqual(draft["draft"]["to"], ["test@example.org"])
         self.assertIn("项目报告", cli("read-attachment", ref, "1")["text"])
         self.assertIn("只读", cli("check-smtp", expected=1)["error"])
 
@@ -378,6 +383,8 @@ class LocalTests(unittest.TestCase):
                 rest = await call("read_mail", ref=first["ref"], offset=first["next_offset"])
                 self.assertEqual(rest["body"], "\n明天确认")
                 hits = await call("search_mail", body="明天确认", limit=1)
+                draft = await call("draft_reply", ref=hits["messages"][0]["ref"])
+                self.assertFalse(draft["saved"] or draft["sent"])
                 self.assertIn("明天确认", hits["messages"][0]["snippet"])
                 text = await call("read_attachment", ref=hits["messages"][0]["ref"], index=1)
                 self.assertIn("模拟附件", text["text"])
@@ -426,7 +433,15 @@ class LocalTests(unittest.TestCase):
                 tools = (await session.list_tools()).tools
                 self.assertEqual(
                     {t.name for t in tools},
-                    {"check_inbox", "read_mail", "search_mail", "list_folders", "read_many", "inbox_digest"},
+                    {
+                        "check_inbox",
+                        "read_mail",
+                        "search_mail",
+                        "list_folders",
+                        "read_many",
+                        "inbox_digest",
+                        "draft_reply",
+                    },
                 )
                 self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
                 result = await session.call_tool("search_mail", {"limit": 0})

@@ -8,6 +8,8 @@ import re
 import ssl
 import sys
 from contextlib import contextmanager
+from email import policy
+from email.parser import BytesHeaderParser
 
 import mail_accounts
 import mail_digest
@@ -21,9 +23,11 @@ from imapclient.response_parser import parse_response
 from mail_reader import (
     BATCH_SECTION,
     MAX_SECTION,
+    MESSAGE_ID,
     MailError,
     checked,
     criteria,
+    fetch,
     parse_ref,
     read_messages,
     reply_context,
@@ -90,22 +94,24 @@ def mailbox_name(folder):
 
 def list_folders():
     with connection() as (client, _):
-        data = checked(client.list(), "无法获取邮件文件夹列表。")
-        items = parse_response(data)
-        folders = []
-        for flags, raw_name in zip(items[::3], items[2::3]):
-            flags = {flag.lower() for flag in flags}
-            if b"\\noselect" in flags or b"\\nonexistent" in flags:
-                continue
-            name = decode_folder(raw_name) if isinstance(raw_name, bytes) else str(raw_name)
-            roles = [
-                f[1:].decode("ascii")
-                for f in flags
-                if f
-                in (b"\\sent", b"\\drafts", b"\\junk", b"\\trash", b"\\archive", b"\\all", b"\\flagged")
-            ]
-            folders.append({"name": name, "roles": sorted(roles)})
-        return {"folders": folders}
+        return {"folders": _folders(client)}
+
+
+def _folders(client):
+    items = parse_response(checked(client.list(), "无法获取邮件文件夹列表。"))
+    folders = []
+    for flags, raw_name in zip(items[::3], items[2::3]):
+        flags = {flag.lower() for flag in flags}
+        if b"\\noselect" in flags or b"\\nonexistent" in flags:
+            continue
+        name = decode_folder(raw_name) if isinstance(raw_name, bytes) else str(raw_name)
+        roles = [
+            f[1:].decode("ascii")
+            for f in flags
+            if f in (b"\\sent", b"\\drafts", b"\\junk", b"\\trash", b"\\archive", b"\\all", b"\\flagged")
+        ]
+        folders.append({"name": name, "roles": sorted(roles)})
+    return folders
 
 
 @contextmanager
@@ -331,6 +337,128 @@ def send_mail(
     return mail_sender.submit(account, message, confirmation, payloads)
 
 
+def draft_reply(ref, folder="INBOX"):
+    """Prepare editable reply fields only. No APPEND, tickets or SMTP."""
+    parse_ref(ref)
+    account = credentials()
+    with inbox(account=account, folder=folder) as (client, prefix, _):
+        uid = parse_ref(ref, prefix)
+        row = read_messages(client, prefix, [ref], 0, 3000, cap=BATCH_SECTION)[0]
+        if not row["ok"]:
+            raise MailError(row["error"])
+        info = mail_digest.summarize_message(row, row)
+        if info["category"] in ("security", "promotion"):
+            raise MailError("安全或推广类邮件不自动拟回复，请先人工核实。")
+        query = "UID BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO AUTO-SUBMITTED LIST-ID MESSAGE-ID)]<0.65536>"
+        fields = fetch(client, [uid], query).get(uid, {})
+        raw = next((v for k, v in fields.items() if k.startswith(b"BODY[HEADER.FIELDS")), None)
+        if not isinstance(raw, bytes) or len(raw) >= 65536:
+            raise MailError("原信邮件头不完整，无法生成草稿。")
+        headers = BytesHeaderParser(policy=policy.default).parsebytes(raw)
+        if "List-Id" in headers or any(
+            str(v).casefold() != "no" for v in headers.get_all("Auto-Submitted", [])
+        ):
+            raise MailError("不为自动通知或邮件列表拟回复。")
+        origins = headers.get_all("From", [])
+        if len(origins) != 1 or origins[0].defects or len(origins[0].addresses) != 1:
+            raise MailError("原信发件地址不明确，请人工核实。")
+        dest = mail_providers.address(origins[0].addresses[0].addr_spec)
+        if dest.lower() == account[0].lower() or re.match(
+            r"^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer-daemon)(?:[+@])", dest, re.IGNORECASE
+        ):
+            raise MailError("不为自己或无人接收的地址拟回复。")
+        ids = headers.get_all("Message-ID", [])
+        threaded = len(ids) == 1 and bool(MESSAGE_ID.fullmatch(str(ids[0]).strip()))
+    subject = re.sub(r"^(?:(?:re|回复)\s*[:：]\s*)+", "", info["subject"], flags=re.IGNORECASE)
+    subject = re.sub(r"[\u202a-\u202e\u2066-\u2069]", "", subject)
+    body = {
+        "meeting": "您好，\n\n感谢邀请，会议安排已收到。我还需要核对日程，暂未确认是否参加。",
+        "action": "您好，\n\n来信已收到，谢谢提醒。相关事项我还需要进一步核实。",
+    }.get(info["category"], "您好，\n\n您的邮件已收到，谢谢告知。")
+    if info["deadlines"]:
+        when = info["deadlines"][0]["mention"]
+        body = f"您好，\n\n谢谢提醒。邮件中提到的时间「{when}」我已留意，具体安排还需要核实。"
+    draft = {
+        "sender": account[0],
+        "to": [dest],
+        "subject": "Re: " + (subject or "来信")[:196],
+        "body": body,
+    }
+    if threaded:
+        draft.update(reply_ref=ref, reply_folder=folder)
+    return {
+        "draft": draft,
+        "saved": False,
+        "sent": False,
+        "threaded": threaded,
+        "reply_to_ignored": "Reply-To" in headers,
+        "partial_message": info["partial_message"],
+        "summary": info["summary"],
+        "todos": info["todos"],
+        "deadlines": info["deadlines"],
+    }
+
+
+def save_draft(sender, to, subject, body, reply_ref="", reply_folder="INBOX"):
+    """Append one plain-text draft, never submit to SMTP."""
+    if mail_sender.read_only():
+        raise MailError("全局只读模式禁止保存草稿。")
+    if not isinstance(to, list) or len(to) != 1 or (not reply_ref and reply_folder != "INBOX"):
+        raise MailError("草稿须有一位收件人，关联原信时请同时提供有效的标识。")
+    if reply_ref:
+        parse_ref(reply_ref)
+    account = credentials()
+    if sender != account[0]:
+        raise MailError("默认账号已改变，请重新拟稿。")
+    message, _ = mail_sender.prepare(
+        sender, to, subject, body, profile=getattr(account, "profile", "auto")
+    )
+    if reply_ref:
+        with inbox(account=account, folder=reply_folder) as (client, prefix, _):
+            message["reply"] = reply_context(client, prefix, reply_ref, reply_folder)
+    wire, mid = mail_sender.encode(message)
+    with connection(account) as (client, _):
+        folders = _folders(client)
+        targets = [f for f in folders if "drafts" in f["roles"]]
+        if not targets:
+            targets = [
+                f
+                for f in folders
+                if not f["roles"] and f["name"].casefold() in ("草稿箱", "草稿", "drafts")
+            ]
+        if (
+            len(targets) != 1
+            or targets[0]["roles"] not in ([], ["drafts"])
+            or targets[0]["name"].upper() == "INBOX"
+        ):
+            raise MailError("无法唯一确定草稿箱，未保存。")
+        name = targets[0]["name"]
+        target = mailbox_name(name)
+        try:
+            result = client.append(target, r"(\Draft \Seen)", None, wire)
+        except (OSError, imaplib.IMAP4.error):
+            raise MailError(f"保存结果未知，请检查草稿箱，勿自动重试。Message-ID {mid}") from None
+        checked(result, "服务器拒绝保存草稿。")
+    return {"saved": True, "sent": False, "folder": name, "message_id": mid}
+
+
+def save_draft_input():
+    try:
+        data = sys.stdin.buffer.read(512001)
+        if len(data) > 512000:
+            raise ValueError
+        obj = json.loads(data.decode("utf-8-sig"))
+        required = {"sender", "to", "subject", "body"}
+        if not isinstance(obj, dict) or not required <= obj.keys() <= required | {
+            "reply_ref",
+            "reply_folder",
+        }:
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise MailError("请从标准输入传入已核对的 draft 对象。") from None
+    return save_draft(**obj)
+
+
 def compose(confirmation=None):
     try:
         data = sys.stdin.buffer.read(512001)
@@ -373,6 +501,13 @@ def main():
     sub.add_parser("check", help="验证连接并获取收件箱总数").set_defaults(action=check)
     sub.add_parser("check-smtp", help="测试 SMTP 登录，不发信").set_defaults(action=check_smtp)
     sub.add_parser("preview", help="从标准输入预览 JSON 邮件，不发信").set_defaults(action=compose)
+    draft = sub.add_parser("draft-reply", help="只读拟回复，不保存、不发送")
+    draft.add_argument("ref")
+    draft.add_argument("--folder", default="INBOX")
+    draft.set_defaults(action=draft_reply)
+    sub.add_parser("save-draft", help="从标准输入读取 draft 并新增到草稿箱，不发送").set_defaults(
+        action=save_draft_input
+    )
     send = sub.add_parser("send", help="提交与预览一致的 JSON 邮件")
     send.add_argument("--confirm", required=True, dest="confirmation", help="预览返回的一次性标识")
     send.set_defaults(action=compose)
