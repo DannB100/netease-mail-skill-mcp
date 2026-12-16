@@ -14,6 +14,8 @@
 
 ## 报告问题
 
+Please report vulnerabilities privately via GitHub Security if available. If no private option is shown, request a private contact in an issue without disclosing details. Use synthetic examples. Never post mailbox addresses, messages, attachments, credentials, session IDs, screenshots or raw logs.
+
 若怀疑授权码泄露，请立即在邮箱网页版撤销该授权码，再在本机配置窗口删除或更新对应凭据。仅删除本机记录不会撤销服务端授权。
 
 若发现安全问题，请优先使用仓库 Security 页的私密报告入口（若已启用）。没有私密入口时，可在 Issue 中请求维护者提供联系渠道，不要公开漏洞细节、真实邮件、邮箱地址、授权码、Cookie、会话标识或未脱敏的错误截图。请用虚构数据描述受影响版本、触发条件和影响范围。

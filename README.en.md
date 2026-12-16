@@ -1,10 +1,23 @@
 # NetEase Mail Skill and MCP server
 
-[简体中文](README.md) · [Windows tests](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [Security](SECURITY.md)
+[简体中文](README.md) · [Setup](#set-up-the-skill) · [Windows tests](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [Security](SECURITY.md) · [MIT](LICENSE)
 
 Search your inbox, generate on-demand local read-only inbox digests, read threads, extract text from selected attachments and reply from Windows. This independent project provides a Codex Skill, a Python CLI and a local stdio MCP server. NetEase and the schools mentioned here are unaffiliated with the project.
 
 The MCP server starts with eight read-only tools. Draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
+
+## Try a simulated inbox
+
+On Windows with Python 3.11–3.13, extract the ZIP and open PowerShell in the project directory. Installing dependencies requires internet access. The demo uses three synthetic messages and needs no mailbox account.
+
+~~~powershell
+python -m venv .venv
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pip install -r requirements-skill.txt
+& $py -X utf8 tests\offline.py digest --unread --limit 3
+~~~
+
+Look for the weekly report (周报) and its deadline (下周五 17 点, next Friday at 5 PM). The digest keeps the original wording. See the [contribution guide](CONTRIBUTING.md) and [MIT license](LICENSE).
 
 ## Set up the Skill
 

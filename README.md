@@ -1,12 +1,31 @@
 # 网易邮箱助手
 
-[English](README.en.md) · [Windows 测试](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml)
+[English](README.en.md) · [快速开始](#快速开始) · [支持的账号](#支持的账号) · [Windows 测试](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [MIT](LICENSE)
 
-Windows 上的网易邮箱 Skill 和本地 stdio MCP。按发件人、主题或正文找信，批量阅读，按需生成本地只读收件摘要，提取指定附件中的文字，回复并发送文件。支持保存多个账号，一次操作使用一个默认账号。独立项目，与网易及相关学校无官方隶属关系。
+在 Windows 上用自然语言处理网易邮箱。可以在 Codex 中安装 Skill，在支持本地 stdio 的客户端中接入 MCP，或直接使用 Python 命令行。支持保存多个账号，一次操作使用一个默认账号。
 
-> 发信需要本人在本机窗口逐次确认。MCP 默认仅提供读信工具。账号须已开启 IMAP，发信还需要 SMTP 权限。普通搜索和读信不会下载附件。需要读取收件附件时，按邮件标识和附件编号单独操作。
+> **默认只读** · MCP 默认只开放查询和拟稿。保存草稿、获取附件、发送邮件分别开启。发送前须在本机逐封确认。授权码只填在本机配置窗口，切勿粘贴到聊天或 Issue。
 
-[安全与隐私](SECURITY.md) · [参与开发](CONTRIBUTING.md)
+| 可以这样问 | 会得到什么 |
+| --- | --- |
+| 最近五封未读邮件里，有哪些事需要我处理？ | 待办、截止时间和对应原文片段 |
+| 找到提及项目验收的邮件，帮我拟一封回复。 | 可编辑的草稿，不自动保存或发送 |
+| 查查上次发出的邮件有没有回信。 | 按 Message-ID 核对已发送副本、关联邮件和可能的状态通知 |
+
+## 先用模拟邮箱试一试
+
+在 Windows 上安装 Python 3.11–3.13，将仓库 ZIP 完整解压，在项目根目录打开 PowerShell。首次安装依赖需要联网，示例运行时不连接真实邮箱。
+
+~~~powershell
+python -m venv .venv
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pip install -r requirements-skill.txt
+& $py -X utf8 tests\offline.py digest --unread --limit 3
+~~~
+
+示例包含三封虚构邮件。可以在周报的 `deadlines` 中看到「下周五 17 点」。想连接自己的邮箱，请看[快速开始](#快速开始)。
+
+独立项目，与网易及相关学校无官方隶属关系。由 DannB100 以 [MIT 许可证](LICENSE) 发布源码。参阅[安全与隐私](SECURITY.md)和[参与开发](CONTRIBUTING.md)。
 
 ## 支持的账号
 

@@ -10,6 +10,7 @@ from install_skill import FILES
 
 ROOT = Path(__file__).resolve().parent
 ROOT_FILES = (
+    "LICENSE",
     "README.md",
     "README.en.md",
     "SECURITY.md",
@@ -45,13 +46,14 @@ def build(root: Path, output: Path) -> str:
             *ROOT_FILES,
             *(f"netease-mail/{p}" for p in FILES),
             *(f"tests/{p}" for p in TEST_FILES),
-            *(("LICENSE",) if (root / "LICENSE").exists() else ()),
         )
     )
     for name in paths:
         p = root / name
         if not p.is_file() or p.resolve() != p or p.stat().st_nlink != 1:
             raise ValueError(f"Missing or linked release source: {name}")
+    if (root / "LICENSE").read_bytes() != (root / "netease-mail/LICENSE").read_bytes():
+        raise ValueError("Skill and repository licenses differ")
     output = output.absolute()
     if output.suffix.lower() != ".zip":
         raise ValueError("Release output must end in .zip")

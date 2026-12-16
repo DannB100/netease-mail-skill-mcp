@@ -1,3 +1,6 @@
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,6 +12,55 @@ from build_release import ROOT, build
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_extracted_package_installs_and_runs_offline_from_unicode_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            src = root / "网易邮箱 demo"
+            package = root / "candidate.zip"
+            build(ROOT, package)
+            with ZipFile(package) as archive:
+                archive.extractall(src)
+            home = root / "codex"
+            env = {
+                **os.environ,
+                "CODEX_HOME": str(home),
+                "LOCALAPPDATA": str(root / "local"),
+                "NETEASE_MAIL_READ_ONLY": "1",
+            }
+
+            def run(script, *args):
+                return subprocess.check_output(
+                    [sys.executable, "-X", "utf8", str(script), *args],
+                    env=env,
+                    cwd=src,
+                    timeout=30,
+                )
+
+            run("install_skill.py")
+            skill = home / "skills" / "netease-mail"
+            self.assertEqual((skill / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+            self.assertIn(b"delivery-check", run(skill / "scripts/netease.py", "--help"))
+            digest = json.loads(run("tests/offline.py", "digest", "--unread", "--limit", "3"))
+            self.assertEqual(digest["count"], 3)
+            self.assertEqual(digest["messages"][1]["deadlines"][0]["mention"], "下周五 17 点")
+            rebuilt = root / "rebuilt.zip"
+            self.assertEqual(build(src, rebuilt), build(ROOT, root / "reference.zip"))
+
+    def test_license_required_and_kept_in_sync(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "test.zip"
+            build(ROOT, root / "original.zip")
+            with ZipFile(root / "original.zip") as archive:
+                archive.extractall(root)
+            (root / "LICENSE").rename(root / "original.txt")
+            with self.assertRaisesRegex(ValueError, "LICENSE"):
+                build(root, target)
+            (root / "LICENSE").write_text("unexpected license", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "licenses differ"):
+                build(root, target)
+            self.assertFalse(target.exists())
+
     def test_archive_contains_skill_and_launchers_not_local_state(self):
         with tempfile.TemporaryDirectory() as d:
             one = Path(d) / "one.zip"
