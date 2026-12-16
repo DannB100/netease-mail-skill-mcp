@@ -367,6 +367,15 @@ class LocalTests(unittest.TestCase):
             return json.loads(proc.stdout)
 
         self.assertEqual(cli("folders")["folders"][1]["name"], "已发送")
+        combined = cli("search", "--all-accounts", "--limit", "1")
+        newest, older = combined["messages"]
+        self.assertEqual(newest["account"], "demo@126.com")
+        self.assertIn("周五", cli("read", newest["ref"], "--account", newest["account"])["body"])
+        cursor = combined["accounts"][0]["next_cursor"]
+        args = ["search", "--cursor", cursor, "--limit", "1", "--account"]
+        next_hit = cli(*args, older["account"])["messages"][0]
+        self.assertEqual(next_hit["subject"], "周报")
+        self.assertFalse(cli(*args, newest["account"], expected=1)["ok"])
         page = cli("search", "--folder", "已发送", "--subject", "合同", "--unread")
         refs = [m["ref"] for m in page["messages"]]
         self.assertEqual(len(refs), 2)
@@ -408,6 +417,17 @@ class LocalTests(unittest.TestCase):
                     return result
 
                 self.assertEqual((await call("check_inbox"))["inbox_count"], 3)
+                tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                for name in ("search_accounts", "read_account"):
+                    self.assertTrue(tools[name].annotations.readOnlyHint)
+                cross = await call("search_accounts", accounts=["demo@163.com", "demo@126.com"], body="上课")
+                self.assertEqual(cross["count"], 1)
+                hit = cross["messages"][0]
+                self.assertEqual(hit["account"], "demo@126.com")
+                message = await call("read_account", account=hit["account"], ref=hit["ref"])
+                self.assertIn("周五", message["body"])
+                bad = await session.call_tool("search_accounts", {"all_accounts": "false"})
+                self.assertTrue(bad.isError)
                 self.assertEqual((await call("list_folders"))["folders"][1]["roles"], ["sent"])
                 page = await call("search_mail", unread=True, sender="张三", subject="合同")
                 refs = [m["ref"] for m in page["messages"]]

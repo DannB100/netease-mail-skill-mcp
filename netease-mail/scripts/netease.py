@@ -7,7 +7,9 @@ import json
 import re
 import ssl
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesHeaderParser
 
@@ -38,6 +40,7 @@ from mail_reader import (
 TARGET = "netease-mail/imap/v1"
 IMAP_PORT = 993
 STUDENT_DOMAIN = mail_providers.STUDENT_DOMAIN
+MAX_SEARCH_ACCOUNTS = 5
 
 
 def host_for(address, profile="auto"):
@@ -236,6 +239,8 @@ def search(
     flagged=False,
     recipient="",
     body="",
+    *,
+    _account=None,
 ):
     if len(body) > 256 or (body and not body.strip()):
         raise MailError("正文关键词须为 1–256 个字符，不能全为空白。")
@@ -244,7 +249,7 @@ def search(
     if len(cursor) > 64 or max(len(sender), len(subject), len(recipient)) > 1024:
         raise MailError("翻页标识或筛选词过长。")
     args = criteria(unread, since, before, flagged)
-    with inbox(folder=folder) as (client, prefix, total):
+    with inbox(account=_account, folder=folder) as (client, prefix, total):
         page = search_page(
             client,
             prefix,
@@ -261,11 +266,102 @@ def search(
         return {"folder": folder, **page}
 
 
-def read(ref, offset=0, max_chars=8000, folder="INBOX"):
+def _select_accounts(accounts, all_accounts):
+    if type(all_accounts) is not bool or (accounts is not None and not isinstance(accounts, list)):
+        raise MailError("请传入邮箱地址列表或明确选择全部账号。")
+    if all_accounts:
+        if accounts is not None:
+            raise MailError("指定邮箱和全部账号不能同时使用。")
+    elif not accounts or len(accounts) > MAX_SEARCH_ACCOUNTS:
+        raise MailError("请指定 1–5 个已保存的邮箱，或明确选择全部账号。")
+    requested = []
+    for address in accounts or []:
+        if not isinstance(address, str) or not address.strip() or len(address) > 320:
+            raise MailError("请指定已保存的完整邮箱地址。")
+        requested.append(address.strip().lower())
+    if len(requested) != len(set(requested)):
+        raise MailError("请勿重复指定邮箱。")
+
+    saved = mail_accounts.list_accounts(TARGET)
+    if all_accounts:
+        if not saved:
+            raise MailError(mail_accounts.NOT_CONFIGURED)
+        if len(saved) > MAX_SEARCH_ACCOUNTS:
+            raise MailError("账号超过 5 个，请分批指定邮箱。")
+        requested = [item.email.lower() for item in saved]
+    selected = []
+    for address in requested:
+        matches = [item for item in saved if item.email.lower() == address]
+        if len(matches) != 1:
+            raise MailError("无法唯一匹配指定邮箱，请在本机配置窗口核对已保存账号。")
+        selected.append(matches[0])
+    return selected
+
+
+def _load_selected(item):
+    # The legacy slot can be replaced between enumeration and connection.
+    account = mail_accounts.get_account(item.account_id, TARGET)
+    if account.email.lower() != item.email.lower() or account.profile != item.profile:
+        raise MailError("邮箱配置已变化，请重新搜索。")
+    return account
+
+
+def _received_time(row):
+    value = row.get("received_at")
+    if value:
+        received = datetime.fromisoformat(value)
+        if received.tzinfo is not None:
+            return received
+    return datetime.min.replace(tzinfo=UTC)
+
+
+def search_accounts(*, accounts=None, all_accounts=False, limit=5, cursor="", **filters):
+    """Merge independent read-only pages without changing the saved default."""
+    if type(limit) is not int or not 1 <= limit <= 10:
+        raise MailError("跨账号搜索每个邮箱每页允许 1–10 封。")
+    if cursor and (all_accounts or not isinstance(accounts, list) or len(accounts) != 1):
+        raise MailError("翻页时请仅指定对应的一个邮箱和原筛选条件。")
+    selected = _select_accounts(accounts, all_accounts)
+
+    def query(item):
+        return search(_account=_load_selected(item), limit=limit, cursor=cursor, **filters)
+
+    reports, messages = [], []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [(item, pool.submit(run, query, item=item)) for item in selected]
+        for item, future in futures:
+            result = future.result()
+            rows = result.pop("messages", [])
+            reports.append({"account": item.email, "count": len(rows), **result})
+            messages.extend({**row, "account": item.email} for row in rows)
+    messages.sort(key=_received_time, reverse=True)
+    succeeded = any(report["ok"] for report in reports)
+    return {
+        "ok": succeeded,
+        **({} if succeeded else {"error": "所有邮箱查询均失败，请核对各账号的错误信息。"}),
+        "partial": any(
+            not report["ok"] or report.get("missing") or report.get("partial_bodies")
+            for report in reports
+        ),
+        "folder": filters.get("folder", "INBOX"),
+        "accounts": reports,
+        "messages": messages,
+        "count": len(messages),
+    }
+
+
+def read_account(account, ref, offset=0, max_chars=8000, folder="INBOX"):
+    parse_ref(ref)
+    item = _select_accounts([account], False)[0]
+    result = read(ref, offset, max_chars, folder, _account=_load_selected(item))
+    return {"account": item.email, **result}
+
+
+def read(ref, offset=0, max_chars=8000, folder="INBOX", *, _account=None):
     if not 0 <= offset <= MAX_SECTION or not 1 <= max_chars <= 30000:
         raise MailError("正文偏移量或长度超出范围，每页最多 30000 字符。")
     parse_ref(ref)
-    with inbox(folder=folder) as (client, prefix, _):
+    with inbox(account=_account, folder=folder) as (client, prefix, _):
         message = read_messages(
             client, prefix, [ref], offset, max_chars, show_to=folder.upper() != "INBOX"
         )[0]
@@ -602,6 +698,14 @@ def main():
     sub.add_parser("folders", help="列出可用的文件夹").set_defaults(action=list_folders)
     s = sub.add_parser("search", help="按收件日期、发件人、主题筛选邮件头")
     s.set_defaults(action=search)
+    scope = s.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--account", dest="accounts", action="append", default=argparse.SUPPRESS,
+        help="已保存的完整邮箱地址，可重复指定",
+    )
+    scope.add_argument(
+        "--all-accounts", action="store_true", default=argparse.SUPPRESS, help="查全部已保存账号，最多 5 个"
+    )
     s.add_argument("--unread", action="store_true", help="只查未读")
     s.add_argument("--flagged", action="store_true", help="只查标星邮件")
     s.add_argument("--since", default="", help="起始收件日期，含当天 YYYY-MM-DD")
@@ -611,9 +715,10 @@ def main():
     s.add_argument("--subject", default="", help="主题子串")
     s.add_argument("--body", default="", help="正文关键词，每页最多检查 20 封候选正文")
     s.add_argument("--cursor", default="", help="上次搜索的 next_cursor")
-    s.add_argument("--limit", type=int, default=10, help="每页 1–50 封")
+    s.add_argument("--limit", type=int, default=10, help="默认账号 1–50 封，指定账号时每账号 1–10 封")
     r = sub.add_parser("read", help="读取单封邮件的正文和附件名")
     r.set_defaults(action=read)
+    r.add_argument("--account", default=argparse.SUPPRESS, help="使用搜索结果中的来源邮箱，不切换默认账号")
     r.add_argument("ref")
     r.add_argument("--offset", type=int, default=0, help="从上次返回的 next_offset 继续")
     r.add_argument("--max-chars", type=int, default=8000, help="每页最多 30000 字符")
@@ -644,7 +749,12 @@ def main():
         command.add_argument("index", type=int, help="read 返回的附件编号，从 1 开始")
     for command in (s, r, batch, d, extract, download):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
-    result = run(**vars(parser.parse_args()))
+    params = vars(parser.parse_args())
+    if params["action"] is search and ("accounts" in params or "all_accounts" in params):
+        params["action"] = search_accounts
+    elif params["action"] is read and "account" in params:
+        params["action"] = read_account
+    result = run(**params)
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["ok"] else 1

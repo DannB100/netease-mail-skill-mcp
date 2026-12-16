@@ -2,7 +2,7 @@
 
 [**下载 Windows 安装包**](https://github.com/DannB100/netease-mail-skill-mcp/releases/latest/download/netease-mail-windows.zip) · [English](README.en.md) · [快速开始](#快速开始) · [授权码与账号配置](#授权码与账号配置) · [支持的账号](#支持的账号) · [Windows 测试](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [MIT](LICENSE)
 
-在 Windows 上用自然语言处理网易邮箱。可以在 Codex 中安装 Skill，在支持本地 stdio 的客户端中接入 MCP，或直接使用 Python 命令行。支持保存多个账号，一次操作使用一个默认账号。
+在 Windows 上用自然语言处理网易邮箱。可以在 Codex 中安装 Skill，在支持本地 stdio 的客户端中接入 MCP，或直接使用 Python 命令行。平时使用默认账号，也可按需[跨账号搜索](#跨账号搜索)。
 
 > **默认只读** · MCP 默认只开放查询和拟稿。保存草稿、获取附件、发送邮件分别开启。发送前须在本机逐封确认。授权码只填在本机配置窗口，切勿粘贴到聊天或 Issue。
 
@@ -147,6 +147,8 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | check_inbox | check | 测试已保存的账号，获取收件箱总数 |
 | list_folders | folders | 列出可选的文件夹名称和服务器提供的角色 |
 | search_mail | search | 按文件夹、日期、标记、地址、主题或正文关键词筛选邮件 |
+| search_accounts | search --account 或 --all-accounts | 合并多个账号的搜索结果，需开启 --enable-multi-account |
+| read_account | read --account | 按搜索结果的来源账号读取，需开启 --enable-multi-account |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
@@ -158,6 +160,31 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
 | read_attachment | read-attachment | 提取一个指定附件的文本，默认未注册 |
 | download_attachment | download-attachment | 保存一个指定附件，不自动打开，默认未注册 |
+
+## 跨账号搜索
+
+当前 main 分支支持，v1.0.0 安装包尚未包含。可以问「在我所有已保存的邮箱里各找最近 5 封未读，按收件时间合并，标明来源邮箱」。普通搜索仍只查默认账号。
+
+在项目根目录试用两个模拟邮箱，无需配置账号。以下示例筛选未读邮件，再按来源读取最新一封。
+
+~~~powershell
+$demo = ".\tests\offline.py"
+$page = python -X utf8 $demo search --all-accounts --unread --limit 5 | ConvertFrom-Json
+$page.messages | Format-Table account, received_at, subject
+$hit = $page.messages[0]
+python -X utf8 $demo read $hit.ref --account $hit.account
+~~~
+
+查真实邮箱时，用已保存的完整地址替换示例地址。每个地址前写一次 `--account`。只有需要查询全部已保存账号时才使用 `--all-accounts`。
+
+~~~powershell
+$cli = ".\netease-mail\scripts\netease.py"
+python -X utf8 $cli search --account demo@163.com --account student@stu.shmtu.edu.cn --subject "答辩" --limit 5
+~~~
+
+- MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。仅开放只读搜索和单封阅读，不改变默认账号或发信身份。
+- 每次最多 5 个账号，`limit` 为每账号 1–10 封。按服务器收件时间合并本轮结果。不是全邮箱的全局前 N 封。检查 `accounts` 各项的 `ok`、`missing`、`partial_bodies`。部分账号失败仍会保留其余结果，`partial` 为真时需说明遗漏。
+- 即使 `partial` 为假也可能还有下一页。各邮箱单独翻页，保留原筛选条件，仅指定返回 `next_cursor` 的一个账号并传 `--cursor`。跨账号结果不能直接用于其他账号的拟稿、附件或发信操作。
 
 ## 正文搜索和收件附件
 

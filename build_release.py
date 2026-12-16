@@ -35,6 +35,7 @@ TEST_FILES = (
     "test_incoming.py",
     "test_install.py",
     "test_mail.py",
+    "test_multi_search.py",
     "test_providers.py",
     "test_release.py",
     "test_sender.py",

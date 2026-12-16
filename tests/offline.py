@@ -3,6 +3,7 @@
 import base64
 import os
 import sys
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,15 @@ import netease as mail
 
 def main():
     box = sample_box()
+    demo = mail.mail_accounts
+    accounts = {
+        "a" * 16: demo.Account("demo@163.com", "test-only"),
+        "b" * 16: demo.Account("demo@126.com", "test-only"),
+    }
+    summaries = [
+        demo.AccountSummary(key, item.email, item.profile, item.email == "demo@163.com")
+        for key, item in accounts.items()
+    ]
     box[7] = sample("周报", "请于下周五 17 点前提交周报。无需回复本邮件。")
     notice = box[9]
     notice.header = b"Message-ID: <demo-9@example.org>\r\n" + notice.header
@@ -25,15 +35,23 @@ def main():
         .replace(b'"application" "pdf"', b'"application" "octet-stream"')
     )
     notice.sections[b"2"] = content
+    def connect(host, *args, **kwargs):
+        if host == "imap.126.com":
+            return Server({9: sample("课程安排", "周五下午上课。", received=date(2026, 9, 3))})
+        return Server(box)
+
     with (
         patch.dict(os.environ, NETEASE_MAIL_READ_ONLY="1"),
         patch.object(mail, "credentials", return_value=("demo@163.com", "test-only")),
-        patch.object(mail.imaplib, "IMAP4_SSL", side_effect=lambda *args, **kwargs: Server(box)),
+        patch.object(demo, "list_accounts", return_value=summaries),
+        patch.object(demo, "get_account", side_effect=lambda key, target: accounts[key]),
+        patch.object(mail.imaplib, "IMAP4_SSL", side_effect=connect),
     ):
         if sys.argv[1:] == ["mcp"]:
             import mail_server
 
             mail_server.enable_incoming()
+            mail_server.enable_multi_account()
             mail_server.server.run(transport="stdio")
         else:
             return mail.main()

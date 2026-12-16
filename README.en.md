@@ -60,7 +60,7 @@ For other university or enterprise custom domains, choose the preset matching th
 
 </details>
 
-You can save multiple accounts locally. Operations use one default account at a time.
+You can save multiple accounts locally. Ordinary operations use the default account. Cross-account search requires an explicit selection.
 
 1. Run **[配置网易邮箱.cmd](配置网易邮箱.cmd)**. Under **添加或更新账号** (Add or update account), enter the full email address and pick the service region first, then paste the code into **客户端授权密码 / 授权码** (Client authorization password / code). Switching the account or service region clears the code field.
 2. Click **添加 / 验证并保存** (Add / Verify and save). Wait for the connection success and saved confirmation. If verification fails, the previous configuration stays intact. To add another mailbox, enter the new address and its own authorization code. Existing accounts remain saved.
@@ -103,6 +103,7 @@ Other stdio clients can use the same absolute Python executable and script path.
 | Access | MCP tools | Configuration |
 | --- | --- | --- |
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
+| Cross-account search and reading | search_accounts, read_account | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
 | Extract text | read_attachment | `--enable-attachments` |
 | Save a selected attachment | download_attachment | Also set `--download-dir` to an existing, dedicated local NTFS directory |
@@ -128,6 +129,14 @@ Replace the reference with a search result and the number with its one-based att
 
 - Search examines up to 200 headers per page. Body search checks up to 20 matching messages per page and the first 512 KiB of each selected encoded text part. It ignores case and collapses whitespace. It excludes attachments. Check `missing`, `partial_bodies` and `next_cursor` even on empty pages. Continue with unchanged filters and the returned cursor.
 - Read a single message with `read` or up to ten with `read-many`. Use `next_offset` to continue. A true `partial_message` indicates a source section was cut short.
+
+### Cross-account search
+
+Available on main after v1.0.0. Try two simulated inboxes with `python -X utf8 tests\offline.py search --all-accounts --unread --limit 5`. For real accounts, run `search` on `netease.py` with one `--account ADDRESS` per saved mailbox or explicitly choose `--all-accounts`. Use `read REF --account ADDRESS` with the original folder.
+
+For MCP, restart with `--enable-multi-account`. Pass either an address list in `accounts` or `all_accounts=true` to `search_accounts`. Use the original `account`, `ref` and `folder` with `read_account`. Both tools are read-only and leave the default and sending identity unchanged.
+
+Search up to five accounts, with 1–10 results per account. Only the retrieved pages are sorted together by server receipt time. Check `partial` and each account's status for gaps. Even if every account succeeded, check each `next_cursor` and continue one account at a time using the same filters.
 
 ### Inbox digest
 
