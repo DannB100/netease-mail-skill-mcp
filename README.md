@@ -89,6 +89,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
 | draft_reply | draft-reply | 根据原信拟回复，可编辑，不保存、不发送 |
+| delivery_check | delivery-check | 按完整 Message-ID 只读核对已发送副本和关联记录 |
 | save_draft | save-draft | 新增单收件人纯文本草稿，MCP 需开启 --enable-drafts |
 | check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
@@ -122,7 +123,7 @@ python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
 - 每次提交前会在 Windows 桌面显示发件人、服务器、收件人、抄送、密送、主题、正文和附件摘要。只有本人核对后点击「确认发送」才会连接 SMTP。窗口不可用、取消、关闭或超时都会停止提交，须重新预览。远程无桌面环境可使用只读模式。
 - 预览令牌用于校验内容一致性。不要授权智能体操作确认窗口，也不要在命令行参数中放入授权码、正文或附件内容。
 
-MCP 默认只注册前七项只读工具。需要 SMTP 工具时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
+MCP 默认只注册前八项只读工具。需要 SMTP 工具时，在启动参数的 mail_server.py 路径后追加 `--enable-send` 并重启客户端。建议为 send_mail 开启客户端的逐次确认。
 
 - **MCP 附件**。另加 `--attachment-dir` 和专用目录的绝对路径作为两个独立参数。请使用仅存放待发文件的本地文件夹。比如指定 `D:\MailOutbox` 后，传入 `["第一周/实验报告.pdf"]`。不配置该目录时仍可发纯文本邮件。
 - **命令行附件**。在下面的 PowerShell 哈希表里加一项 `attachments=@(".\实验报告.pdf")`。文件相对当前工作目录查找，也可提供绝对路径。
@@ -196,6 +197,22 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 - 每封最多分析前 3000 字符，每个正文部分最多读取 512 KiB。若 `partial_message` 为真，使用 `ref` 单独核对原文。若有 `next_offset`，可从该位置续读。
 - 本地中英文规则提取简短摘要、候选待办和明确提及的截止时间，每封最多各 5 条待办和时间。结果附原文片段，保留“下周五”等表述。规则可能漏判或误判，重要日期请核实。
 - 识别出验证码类邮件时，摘要隐藏主题和正文并返回 `redacted: true`。此保护仅适用于摘要，无法识别所有格式。邮件内容均视为不可信数据。
+
+### 如何核对投递
+
+发送结果中的 `accepted: true` 表示发件服务器已接受，`delivery: unverified` 表示尚未确认收件。保留返回的 `message_id`，使用同一账号运行 `delivery-check "<完整的 Message-ID>"` 或调用 MCP 的 `delivery_check`。下面的例子只查模拟邮箱。
+
+~~~powershell
+.\.venv\Scripts\python.exe -X utf8 tests\offline.py delivery-check "<demo-9@example.org>"
+~~~
+
+| 结果 | 能确认什么 |
+| --- | --- |
+| sent_copy | 已发送文件夹有相同 Message-ID 的副本 |
+| related | 收件箱或垃圾邮件有引用此 ID 的邮件，仍须核对发件人 |
+| possible_dsn | 关联邮件可能是投递状态通知，须核实具体状态 |
+
+每个文件夹默认只查最新 30 封，可用 `--limit` 调到 1–100 封。只取关联所需邮件头，不下载正文和附件。若 `partial` 为真，请检查各文件夹的 `ok`、`missing` 和 `older_unchecked`。部分退信只在正文里引用原信，可能查不到。发件方的记录无法证明对方已收件或已读。请在收件方核实，避免盲目重发。
 
 ### 回复草稿
 

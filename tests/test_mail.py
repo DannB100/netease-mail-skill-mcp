@@ -46,6 +46,36 @@ class Tests(unittest.TestCase):
         for client in self.servers:
             self.assertEqual(client.failures, [])
 
+    def test_delivery_check_no_smtp_no_body_single_login(self):
+        for bad in ("", "a@example.org", "<a@example.org>\r\n", "<id@a> <id@b>"):
+            self.assertFalse(mail_server.delivery_check(bad)["ok"])
+        for limit in (True, -1, 101):
+            self.assertFalse(mail_server.delivery_check("<test@example.org>", limit)["ok"])
+        self.assertEqual(self.servers, [])
+        self.box[9].header = b"Message-ID: <test@example.org>\r\n" + self.box[9].header
+        self.box[
+            7
+        ].header = b"In-Reply-To: <test@example.org>\r\nContent-Type: multipart/report; report-type=delivery-status\r\n\r\n"
+        self.box[1].header = b"References: <test@example.org.uk>\r\n\r\n"
+        with patch.object(mail.mail_sender.smtplib, "SMTP_SSL") as smtp:
+            result = mail_server.delivery_check("<test@example.org>")
+            smtp.assert_not_called()
+        self.assertEqual(len(self.servers), 1)
+        self.assertTrue(result["ok"], result)
+        sent, inbox, junk = result["folders"]
+        self.assertEqual([m["kind"] for m in sent["matches"]], ["sent_copy"])
+        self.assertEqual([m["kind"] for m in inbox["matches"]], ["possible_dsn"])
+        self.assertNotEqual(
+            sent["matches"][0]["ref"].split("-")[0], inbox["matches"][0]["ref"].split("-")[0]
+        )
+        self.assertFalse(junk["ok"])
+        self.assertEqual(self.servers[0].requests, [])
+        for cmd in self.servers[0].commands:
+            if b"FETCH" in cmd:
+                self.assertIn(b"BODY.PEEK[HEADER.FIELDS", cmd)
+                self.assertNotIn(b"SUBJECT", cmd)
+            self.assertFalse(cmd.startswith((b"SELECT ", b"UID STORE", b"APPEND ")))
+
     def test_school_mailbox_read_only(self):
         personal = mail.search(limit=1)["messages"][0]["ref"]
         self.host = "imaphz.qiye.163.com"
@@ -349,7 +379,13 @@ class LocalTests(unittest.TestCase):
         draft = cli("draft-reply", ref)
         weekly = cli("search", "--subject", "周报")["messages"][0]["ref"]
         self.assertIn("下周五 17 点", cli("draft-reply", weekly)["draft"]["body"])
-        self.assertFalse(draft["saved"] or draft["sent"] or draft["threaded"])
+        self.assertFalse(draft["saved"] or draft["sent"])
+        self.assertTrue(draft["threaded"])
+        report = cli("delivery-check", "<demo-9@example.org>")
+        self.assertEqual(report["delivery"], "unverified")
+        self.assertEqual(report["folders"][0]["matches"][0]["kind"], "sent_copy")
+        self.assertEqual(report["folders"][1]["matches"][0]["kind"], "related")
+        self.assertTrue(report["partial"])
         self.assertEqual(draft["draft"]["to"], ["test@example.org"])
         self.assertIn("项目报告", cli("read-attachment", ref, "1")["text"])
         self.assertIn("只读", cli("check-smtp", expected=1)["error"])
@@ -383,6 +419,9 @@ class LocalTests(unittest.TestCase):
                 rest = await call("read_mail", ref=first["ref"], offset=first["next_offset"])
                 self.assertEqual(rest["body"], "\n明天确认")
                 hits = await call("search_mail", body="明天确认", limit=1)
+                trace = await call("delivery_check", message_id="<demo-9@example.org>", limit=1)
+                self.assertTrue(trace["folders"][0]["older_unchecked"])
+                self.assertEqual(trace["folders"][1]["matches"], [])
                 draft = await call("draft_reply", ref=hits["messages"][0]["ref"])
                 self.assertFalse(draft["saved"] or draft["sent"])
                 self.assertIn("明天确认", hits["messages"][0]["snippet"])
@@ -441,6 +480,7 @@ class LocalTests(unittest.TestCase):
                         "read_many",
                         "inbox_digest",
                         "draft_reply",
+                        "delivery_check",
                     },
                 )
                 self.assertTrue(all(t.annotations.readOnlyHint for t in tools))

@@ -1,6 +1,6 @@
 ---
 name: netease-mail
-description: 在 Windows 上查询和使用网易 163、126、yeah.net、VIP、188、网易企业邮箱、域名邮和高校邮箱。用于搜索正文和邮件头、批量阅读、生成摘要与待办、拟回复或保存草稿、读取或保存附件、预览、发信和关联回复。
+description: 在 Windows 上查询和使用网易 163、126、yeah.net、VIP、188、网易企业邮箱、域名邮和高校邮箱。用于搜索正文和邮件头、批量阅读、生成摘要与待办、拟回复或保存草稿、读取或保存附件、预览、发信、关联回复和核对投递记录。
 ---
 
 # 网易邮箱
@@ -54,3 +54,5 @@ python -X utf8 ".\scripts\netease.py" read "<ref>" --offset 2000
 - 调用 send_mail 时原样传入上述字段（含 attachments），额外传入预览的 confirmation。发件账号、正文、附件列表或文件字节发生改变、标识过期或用过时必须重新预览，发送阶段仅传输已核对的同一份字节。预览标识只用于绑定内容，不能替代用户授权。
 - CLI 用 UTF-8 JSON 标准输入调用 preview（可含可选的 attachments 路径数组），发送时用同一份 JSON 调用 send --confirm <confirmation>。不要在命令行参数里写正文或凭据。
 - accepted 只代表 SMTP 已接受。遇到结果未知时用 message_id 或错误中的 Message-ID 核对，切勿自动重发。未经核实不要宣称已送达或已保存副本。
+- 核对投递时使用原账号，调用 delivery_check 或 CLI delivery-check "<完整 Message-ID>"。每个文件夹默认检查最近 30 封，可用 --limit 调至 100。说明 partial、missing、older_unchecked 或文件夹错误。sent_copy 只表示存在副本，related 只表示有人引用该标识，possible_dsn 需核实实际状态。仅在正文中包含标识的退信可能漏检。
+- 若用户授权核对自己的收件邮箱，可在已连接的收件端按完整 Message-ID 查询。区分收件箱、垃圾邮件和已删除邮件。仅在收件端查到匹配项或对方明确确认后报告收到。不要推断已读或自动补发。

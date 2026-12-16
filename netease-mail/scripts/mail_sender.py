@@ -216,6 +216,7 @@ def submit(account, message=None, confirmation=None, payloads=()):
             raise MailError("SMTP 未接受邮件，请检查发信限制。")
         return {
             "accepted": True,
+            "delivery": "unverified",
             "message_id": mid,
             "recipient_count": len(recipients),
             "attachment_count": len(payloads),

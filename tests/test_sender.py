@@ -78,6 +78,7 @@ class SenderTests(unittest.TestCase):
         token = self.preview()
         response = mail_server.send_mail(**self.fields, confirmation=token)
         self.assertTrue(response["accepted"])
+        self.assertEqual(response["delivery"], "unverified")
         self.assertEqual(response["recipient_count"], 3)
         self.smtp.rcpt.assert_any_call("hidden@example.org")
         msg = BytesParser(policy=policy.default).parsebytes(self.smtp.data.call_args.args[0])

@@ -14,6 +14,7 @@ FILES = (
     "scripts/mail_accounts.py",
     "scripts/mail_content.py",
     "scripts/mail_digest.py",
+    "scripts/mail_evidence.py",
     "scripts/mail_attachments.py",
     "scripts/mail_incoming.py",
     "scripts/mail_extract.py",

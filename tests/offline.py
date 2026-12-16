@@ -16,6 +16,8 @@ def main():
     box = sample_box()
     box[7] = sample("周报", "请于下周五 17 点前提交周报。无需回复本邮件。")
     notice = box[9]
+    notice.header = b"Message-ID: <demo-9@example.org>\r\n" + notice.header
+    box[7].header = b"In-Reply-To: <demo-9@example.org>\r\n" + box[7].header
     content = base64.b64encode("模拟附件：请于周五前提交项目报告。".encode())
     notice.structure = (
         notice.structure.replace(b"12582912", str(len(content)).encode())

@@ -4,7 +4,7 @@
 
 Search your inbox, generate on-demand local read-only inbox digests, read threads, extract text from selected attachments and reply from Windows. This independent project provides a Codex Skill, a Python CLI and a local stdio MCP server. NetEase and the schools mentioned here are unaffiliated with the project.
 
-The MCP server starts with seven read-only tools. Draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
+The MCP server starts with eight read-only tools. Draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
 
 ## Set up the Skill
 
@@ -39,7 +39,7 @@ Other stdio clients can use the same absolute Python executable and script path.
 
 | Access | MCP tools | Configuration |
 | --- | --- | --- |
-| Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply | Default |
+| Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
 | Save a draft | save_draft | --enable-drafts |
 | Extract text | read_attachment | `--enable-attachments` |
 | Save a selected attachment | download_attachment | Also set `--download-dir` to an existing, dedicated local NTFS directory |
@@ -79,6 +79,12 @@ Run `digest` or call `inbox_digest` for the latest 5 messages by default, up to 
 
 - Extract text from PDF, DOCX, TXT, MD and CSV. PDF extraction covers up to 80 pages without OCR. DOCX extraction reads the main document XML up to 8 MiB. Document parsing runs in a separate process limited to 384 MiB and 15 seconds. Up to 200,000 characters are retained. Check `partial`, `text_status` and `next_offset`.
 - Downloads also support JPEG and PNG. Each attachment is limited to 15 MiB encoded and 10 MiB decoded. Files receive generated names and a Windows Internet zone marker. No file opens automatically.
+
+## Checking delivery
+
+SMTP acceptance returns `accepted: true` with `delivery: unverified`. Keep the original bracketed Message-ID. Use `delivery-check "<message-id>"` or MCP `delivery_check` with the same account. Try the offline example with `python tests/offline.py delivery-check "<demo-9@example.org>"`.
+
+Only selected headers from the latest 30 messages per folder are checked (1–100 via `--limit`). Look for `sent_copy` in Sent, and `related` or `possible_dsn` in Inbox and Junk. Confirm the sender and status separately. Check `partial`, folder errors, missing headers and older messages outside the scan. Reports referencing the original only in the body can be missed. Verify receipt at the destination before considering a retry.
 
 ## Reply drafts
 

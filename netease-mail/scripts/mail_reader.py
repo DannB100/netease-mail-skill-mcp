@@ -11,6 +11,7 @@ from email.parser import BytesHeaderParser
 from imapclient.exceptions import ProtocolError
 from imapclient.response_parser import parse_fetch_response
 from mail_content import body_plan, body_text, headers
+from mail_evidence import MESSAGE_ID
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MAX_SECTION = 4 * 1024 * 1024
@@ -99,9 +100,6 @@ def metadata(fields, ref):
         flagged=None if flags is None else b"\\flagged" in flags,
     )
     return result
-
-
-MESSAGE_ID = re.compile(r"<[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]{1,180}@[a-zA-Z0-9.-]{1,180}>")
 
 
 def reply_context(client, prefix, ref, folder):

@@ -19,6 +19,15 @@ DOWNLOAD_DIR = None
 
 
 @server.tool(annotations=readonly)
+def delivery_check(message_id: str, limit: StrictInt = 30) -> dict:
+    """用完整 Message-ID 核对发件方最近的邮件头，每个文件夹 1–100 封。
+    sent_copy 是已发送副本，related 是关联邮件，possible_dsn 是待核实的状态通知。
+    都不能证明送达。检查 partial、各文件夹 ok 和 missing。禁止自动重发。
+    """
+    return mail.run(mail.delivery_check, message_id=message_id, limit=limit)
+
+
+@server.tool(annotations=readonly)
 def check_inbox() -> dict:
     """验证已保存的账号能否只读访问网易收件箱，返回邮件总数。"""
     return mail.run(mail.check)

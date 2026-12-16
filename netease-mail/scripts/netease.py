@@ -13,6 +13,7 @@ from email.parser import BytesHeaderParser
 
 import mail_accounts
 import mail_digest
+import mail_evidence
 import mail_incoming
 import mail_providers
 import mail_sender
@@ -119,23 +120,103 @@ def inbox(account=None, folder="INBOX"):
     mailbox = mailbox_name(folder)
     account = account or credentials()
     with connection(account) as (client, address):
-        info = checked(
-            client.select(mailbox, readonly=True),
-            "只读打开文件夹失败，请检查文件夹名称和网易的客户端访问限制。",
-        )
-        validity = client.response("UIDVALIDITY")[1][0]
-        if not validity or not validity.isdigit():
-            raise MailError("无法确认文件夹标识，请稍后重试。")
-        # Preserve references from v1 for INBOX. A UID only identifies a message
-        # within an account, folder and UIDVALIDITY epoch.
-        scope = address.encode() + b"/" + validity
-        profile = getattr(account, "profile", "auto")
-        if profile != "auto":
-            scope += b"/" + host_for(address, profile).encode("ascii")
-        if mailbox != "INBOX":
-            scope += b"/" + mailbox.encode("ascii")
-        prefix = hashlib.sha256(scope).hexdigest()[:16]
-        yield client, prefix, int(info[0])
+        yield _selected(client, address, account, mailbox)
+
+
+def _selected(client, address, account, mailbox):
+    info = checked(
+        client.select(mailbox, readonly=True),
+        "只读打开文件夹失败，请检查文件夹名称和网易的客户端访问限制。",
+    )
+    validity = client.response("UIDVALIDITY")[1][0]
+    if not validity or not validity.isdigit():
+        raise MailError("无法确认文件夹标识，请稍后重试。")
+    # Preserve references from v1 for INBOX. A UID only identifies a message
+    # within an account, folder and UIDVALIDITY epoch.
+    scope = address.encode() + b"/" + validity
+    profile = getattr(account, "profile", "auto")
+    if profile != "auto":
+        scope += b"/" + host_for(address, profile).encode("ascii")
+    if mailbox != "INBOX":
+        scope += b"/" + mailbox.encode("ascii")
+    prefix = hashlib.sha256(scope).hexdigest()[:16]
+    return client, prefix, int(info[0])
+
+
+def _scan_delivery(client, address, account, folder, role, message_id, limit):
+    query = "UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)]<0.65536>"
+    _, prefix, total = _selected(client, address, account, mailbox_name(folder))
+    matches = []
+    checked_count = 0
+    if total:
+        window = f"{max(1, total - limit + 1)}:{total}"
+        data = checked(client.uid("SEARCH", "ALL", window), "无法列出最近邮件。")
+        ids = sorted({int(v) for part in data if part for v in part.split()}, reverse=True)[:limit]
+        for pos in range(0, len(ids), 10):
+            batch = ids[pos : pos + 10]
+            fetched = fetch(client, batch, query)
+            for uid in batch:
+                fields = fetched.get(uid, {})
+                raw = next((v for k, v in fields.items() if k.startswith(b"BODY[HEADER.FIELDS")), None)
+                if not isinstance(raw, bytes) or len(raw) >= 65536:
+                    continue
+                checked_count += 1
+                kind = mail_evidence.classify(raw, message_id, role)
+                if kind:
+                    matches.append({"kind": kind, "ref": f"{prefix}-{uid}"})
+    return {
+        "scanned": checked_count,
+        "missing": max(0, min(limit, total) - checked_count),
+        "older_unchecked": total > limit,
+        "matches": matches,
+    }
+
+
+def delivery_check(message_id, limit=30):
+    """Report sender-side evidence only. Never infer receipt or retry a submission."""
+    if not isinstance(message_id, str) or not MESSAGE_ID.fullmatch(message_id):
+        raise MailError("请传入发送结果中带尖括号的完整 Message-ID。")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise MailError("每个文件夹检查 1–100 封邮件。")
+    account = credentials()
+    with connection(account) as (client, address):
+        folders = _folders(client)
+        reports = []
+        for role, aliases in (
+            ("sent", ("已发送", "已发送邮件", "sent", "sent items")),
+            ("inbox", ("inbox",)),
+            ("junk", ("垃圾邮件", "垃圾箱", "spam", "junk")),
+        ):
+            candidates = [f["name"] for f in folders if role in f["roles"]]
+            if role == "inbox":
+                candidates = ["INBOX"]
+            elif not candidates:
+                candidates = [
+                    f["name"] for f in folders if not f["roles"] and f["name"].casefold() in aliases
+                ]
+            if len(candidates) != 1:
+                reports.append({"role": role, "ok": False, "error": "无法唯一定位文件夹。"})
+                continue
+            folder = candidates[0]
+            result = run(
+                _scan_delivery,
+                client=client,
+                address=address,
+                account=account,
+                folder=folder,
+                role=role,
+                message_id=message_id,
+                limit=limit,
+            )
+            reports.append({"role": role, "folder": folder, **result})
+    if not any(r["ok"] for r in reports):
+        raise MailError("未能检查任何文件夹，请检查连接及邮箱权限。")
+    return {
+        "message_id": message_id,
+        "delivery": "unverified",
+        "folders": reports,
+        "partial": any(not r["ok"] or r["missing"] or r["older_unchecked"] for r in reports),
+    }
 
 
 def check(account=None):
@@ -499,6 +580,10 @@ def main():
     parser = argparse.ArgumentParser(description="网易邮箱收信、预览与确认发信")
     sub = parser.add_subparsers(required=True)
     sub.add_parser("check", help="验证连接并获取收件箱总数").set_defaults(action=check)
+    trace = sub.add_parser("delivery-check", help="只读核对已发送副本和关联记录，不能证明送达")
+    trace.add_argument("message_id", help="含尖括号的 Message-ID")
+    trace.add_argument("--limit", type=int, default=30)
+    trace.set_defaults(action=delivery_check)
     sub.add_parser("check-smtp", help="测试 SMTP 登录，不发信").set_defaults(action=check_smtp)
     sub.add_parser("preview", help="从标准输入预览 JSON 邮件，不发信").set_defaults(action=compose)
     draft = sub.add_parser("draft-reply", help="只读拟回复，不保存、不发送")
