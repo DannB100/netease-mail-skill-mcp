@@ -361,6 +361,32 @@ def summarize_message(row: dict, record: dict | None) -> dict:
     }
 
 
+_PRIORITY_ORDER = ("high", "review", "normal", "low")
+
+
+def _priority(item: dict) -> tuple[str, str]:
+    """Return a reading suggestion and a fixed reason, never untrusted excerpts."""
+    if not item["ok"]:
+        return "review", "unreadable"
+    if item["redacted"]:
+        return "review", "verification"
+    if item["category"] == "security":
+        return "review", "security"
+    if item["partial_message"]:
+        return "review", "partial"
+    if item["todos"] and item["deadlines"]:
+        return "high", "task_and_deadline"
+    if item["flagged"]:
+        return "high", "flagged"
+    if item["category"] == "promotion":
+        return "low", "promotion"
+    if item["todos"]:
+        return "normal", "task"
+    if item["deadlines"]:
+        return "normal", "deadline"
+    return "normal", item["category"]
+
+
 def build_digest(
     rows: list[dict],
     records: list[dict],
@@ -370,10 +396,17 @@ def build_digest(
     limit: int,
     scanned: int,
     missing: int,
+    priority_first: bool = False,
 ) -> dict:
     """Assemble per-message digests and category counts without modifying mailbox state."""
     by_ref = {rec["ref"]: rec for rec in records if isinstance(rec, dict) and "ref" in rec}
     items = [summarize_message(row, by_ref.get(row["ref"])) for row in rows]
+    for item in items:
+        item["priority"], item["priority_reason"] = _priority(item)
+    # Sort only the fetched page. Preserve IMAP order within each group.
+    if priority_first:
+        items.sort(key=lambda item: _PRIORITY_ORDER.index(item["priority"]))
+    priorities = Counter(item["priority"] for item in items)
     counts = dict(sorted(Counter(item["category"] for item in items).items()))
     return {
         "folder": folder,
@@ -384,5 +417,6 @@ def build_digest(
         "missing": missing,
         "failed": sum(not item["ok"] for item in items),
         "category_counts": counts,
+        "priority_counts": {key: priorities[key] for key in _PRIORITY_ORDER},
         "messages": items,
     }

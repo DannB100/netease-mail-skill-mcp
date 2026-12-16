@@ -40,6 +40,33 @@ def _record(ref, subject, body, *, body_status="ok", partial=False, attachments=
 
 
 class DigestRuleTests(unittest.TestCase):
+    def test_priority_reasons_stable_order_and_redaction(self):
+        records = [
+            _record("promo", "紧急优惠券", "请于今天前领取。"),
+            _record("quoted", "Re: 请于周五前提交", "已完成。\n> 请于周五前提交。"),
+            _record("todo", "周报", "Please submit by Friday."),
+            dict(_record("otp", "验证码 829423", "Please submit by Friday."), flagged=True),
+            _record("alert", "登录异常", "请于明天前确认。"),
+            dict(_record("star", "会议邀请", "会议室 A"), flagged=True),
+            _record("partial", "促销", "退订", partial=True),
+            _record("deadline", "通知", "截止时间为周五。"),
+            _record("task", "通知", "请提交材料。"),
+        ]
+        rows = [*records, {"ref": "failed", "subject": "验证码 829423"}]
+        args = dict(folder="INBOX", unread_only=True, limit=10, scanned=10, missing=0)
+        original = digest_mod.build_digest(rows, records, **args)
+        self.assertEqual([m["ref"] for m in original["messages"]], [r["ref"] for r in rows])
+        result = digest_mod.build_digest(rows, records, priority_first=True, **args)
+        self.assertNotIn("829423", str(result))
+        self.assertEqual(result["priority_counts"], {"high": 2, "review": 4, "normal": 3, "low": 1})
+        self.assertEqual(result["category_counts"], original["category_counts"])
+        self.assertEqual(
+            [(m["ref"], m["priority_reason"]) for m in result["messages"]],
+            [("todo", "task_and_deadline"), ("star", "flagged"), ("otp", "verification"),
+             ("alert", "security"), ("partial", "partial"), ("failed", "unreadable"),
+             ("quoted", "notice"), ("deadline", "deadline"), ("task", "task"), ("promo", "promotion")],
+        )
+
     def test_relative_dates_and_long_evidence(self):
         for text, expected in (
             ("请于下周五 17:00 前交付。", "下周五 17:00"),
@@ -354,6 +381,12 @@ class DigestImapAndEntryTests(unittest.TestCase):
     def test_pagination_and_character_limit_are_visible(self):
         self.box[9] = sample("长正文", "正文" * 1600 + "请于周五前提交报告。")
         first = mail.digest(unread=True, limit=2)
+        sorted_page = mail.digest(unread=True, limit=2, priority_first=True)
+        self.assertEqual([m["priority"] for m in sorted_page["messages"]], ["high", "review"])
+        mcp_page = mail_server.inbox_digest(unread=True, limit=2, priority_first=True)
+        self.assertEqual(mcp_page, {"ok": True, **sorted_page})
+        self.assertEqual(first["next_cursor"], sorted_page["next_cursor"])
+        self.assertCountEqual(first["messages"], sorted_page["messages"])
         self.assertTrue(first["next_cursor"])
         row = first["messages"][0]
         self.assertTrue(row["partial_message"])
@@ -374,6 +407,7 @@ class DigestImapAndEntryTests(unittest.TestCase):
             {"limit": 21},
             {"limit": True},
             {"unread": "yes"},
+            {"priority_first": 1},
             {"folder": "INBOX\r\nSTORE 1"},
         ):
             self.assertFalse(mail_server.inbox_digest(**bad)["ok"], bad)
@@ -420,6 +454,7 @@ class DigestImapAndEntryTests(unittest.TestCase):
         cli_out = json.loads(proc.stdout)
         self.assertTrue(cli_out["ok"], cli_out)
         self.assertEqual(cli_out["count"], 3)
+        self.assertEqual(cli_out["priority_counts"], {"high": 2, "review": 0, "normal": 1, "low": 0})
         self.assertEqual(cli_out["failed"], 0)
         self.assertEqual(sum(cli_out["category_counts"].values()), 3)
         self.assertEqual(cli_out["messages"][1]["deadlines"][0]["mention"], "下周五 17 点")
@@ -434,7 +469,9 @@ class DigestImapAndEntryTests(unittest.TestCase):
                 tools = {t.name: t for t in (await session.list_tools()).tools}
                 self.assertIn("inbox_digest", tools)
                 self.assertTrue(tools["inbox_digest"].annotations.readOnlyHint)
-                reply = await session.call_tool("inbox_digest", {"unread": True, "limit": 2})
+                reply = await session.call_tool(
+                    "inbox_digest", {"unread": True, "limit": 2, "priority_first": True}
+                )
                 self.assertFalse(reply.isError)
                 self.assertNotIn("test-only", str(reply))
                 data = json.loads(reply.content[0].text)
@@ -445,7 +482,7 @@ class DigestImapAndEntryTests(unittest.TestCase):
                     "inbox_digest", {"unread": True, "cursor": data["next_cursor"]}
                 )
                 self.assertEqual(json.loads(page.content[0].text)["messages"], cli_out["messages"][2:])
-                for invalid in ({"limit": True}, {"unread": "yes"}):
+                for invalid in ({"limit": True}, {"unread": "yes"}, {"priority_first": "false"}):
                     self.assertTrue((await session.call_tool("inbox_digest", invalid)).isError)
                 self.assertTrue(
                     all("ref" in m and "summary" in m and "category" in m for m in data["messages"])

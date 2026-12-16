@@ -131,6 +131,10 @@ Replace the reference with a search result and the number with its one-based att
 
 ### Inbox digest
 
+On `main` (after v1.0.0), try `python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first`. The CLI flag or MCP `priority_first=true` sorts only the current page, preserving order within groups. The default order stays unchanged. See `priority_counts` for page totals and `priority_reason` for each suggestion.
+
+The order is `high` (starred or both a task and a deadline), `review` (verification, security, truncated or failed reads, even if starred), `normal` (other messages), then `low` (unstarred promotions). Check whether a deadline actually applies to the task. Ranking does not measure urgency or establish sender trust.
+
 Run `digest` or call `inbox_digest` for the latest 5 messages by default, up to 20 per page. Use `--unread` for unread messages or `--folder` to select another folder. The digest leaves flags untouched, skips attachments and does not save messages locally.
 
 - `category_counts` covers the current page. Pass `next_cursor` as `--cursor` with unchanged filters to continue. Check `missing` and `failed` for gaps.

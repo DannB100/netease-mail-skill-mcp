@@ -286,7 +286,9 @@ def read_many(refs, max_chars=2000, folder="INBOX"):
         return {"folder": folder, "messages": messages, "failed": sum(not m["ok"] for m in messages)}
 
 
-def digest(unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor=""):
+def digest(unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor="", priority_first=False):
+    if not isinstance(priority_first, bool):
+        raise MailError("priority_first 参数须为布尔值。")
     if not isinstance(unread, bool):
         raise MailError("unread 参数须为布尔值。")
     if type(limit) is not int or not 1 <= limit <= mail_digest.MAX_LIMIT:
@@ -321,6 +323,7 @@ def digest(unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor
         limit=limit,
         scanned=page["scanned"],
         missing=page["missing"],
+        priority_first=priority_first,
     )
     return {**result, "next_cursor": page["next_cursor"]}
 
@@ -620,6 +623,7 @@ def main():
     batch.add_argument("--max-chars", type=int, default=2000, help="每封最多 3000 字符")
     d = sub.add_parser("digest", help="按本地规则只读生成收件摘要、分类与候选待办")
     d.set_defaults(action=digest)
+    d.add_argument("--priority-first", action="store_true", help="仅在当前页按阅读优先级排序")
     d.add_argument("--unread", action="store_true", help="只汇总未读邮件")
     d.add_argument("--cursor", default="", help="原筛选条件下上一页返回的 next_cursor")
     d.add_argument(

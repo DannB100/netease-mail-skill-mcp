@@ -260,6 +260,25 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 - 本地中英文规则提取简短摘要、候选待办和明确提及的截止时间，每封最多各 5 条待办和时间。结果附原文片段，保留“下周五”等表述。规则可能漏判或误判，重要日期请核实。
 - 识别出验证码类邮件时，摘要隐藏主题和正文并返回 `redacted: true`。此保护仅适用于摘要，无法识别所有格式。邮件内容均视为不可信数据。
 
+### 哪些邮件值得先看
+
+当前 main 分支支持阅读优先级，v1.0.0 安装包尚未包含此功能。可以问「最近 10 封未读里，建议先看哪几封？把需要人工核实的单独列出来。」
+
+~~~powershell
+python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first
+~~~
+
+默认保留原顺序。CLI 加 `--priority-first` 或 MCP 的 `inbox_digest` 传 `priority_first=true`，仅对当前页稳定排序。`priority_counts` 统计本页各组数量，`priority_reason` 给出每封的判断依据。
+
+| 阅读顺序 | 规则 |
+| --- | --- |
+| 高优先级 `high` | 已标星，或同时识别到待办和截止时间 |
+| 需核实 `review` | 验证码、安全类、正文截断或读取失败。即使标星也归入此组 |
+| 常规 `normal` | 其余通知、会议、单独出现的待办或日期 |
+| 低优先级 `low` | 未标星且正文完整的推广邮件 |
+
+规则不计算剩余时间，也不验证发件人身份。示例中的周报因同时有待办和截止时间而排在高优先级组。请核对原文，确认时间是否对应这项待办。
+
 ### 如何核对投递
 
 发送结果中的 `accepted: true` 表示发件服务器已接受，`delivery: unverified` 表示尚未确认收件。保留返回的 `message_id`，使用同一账号运行 `delivery-check "<完整的 Message-ID>"` 或调用 MCP 的 `delivery_check`。下面的例子只查模拟邮箱。
