@@ -1,6 +1,6 @@
 # 网易邮箱助手
 
-[English](README.en.md) · [快速开始](#快速开始) · [授权码与账号配置](#授权码与账号配置) · [支持的账号](#支持的账号) · [Windows 测试](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [MIT](LICENSE)
+[**下载 Windows 安装包**](https://github.com/DannB100/netease-mail-skill-mcp/releases/latest/download/netease-mail-windows.zip) · [English](README.en.md) · [快速开始](#快速开始) · [授权码与账号配置](#授权码与账号配置) · [支持的账号](#支持的账号) · [Windows 测试](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [MIT](LICENSE)
 
 在 Windows 上用自然语言处理网易邮箱。可以在 Codex 中安装 Skill，在支持本地 stdio 的客户端中接入 MCP，或直接使用 Python 命令行。支持保存多个账号，一次操作使用一个默认账号。
 
@@ -13,6 +13,8 @@
 | 查查上次发出的邮件有没有回信。 | 按 Message-ID 核对已发送副本、关联邮件和可能的状态通知 |
 
 ## 先用模拟邮箱试一试
+
+![离线摘要示意，3 封未读中有 1 项待办，周报截止时间为下周五 17 点](docs/digest.gif)
 
 在 Windows 上安装 Python 3.11–3.13，将仓库 ZIP 完整解压，在项目根目录打开 PowerShell。首次安装依赖需要联网，示例运行时不连接真实邮箱。
 
@@ -85,6 +87,13 @@ $py = ".\.venv\Scripts\python.exe"
 其他高校或企业自定义域名请按本单位网页显示的服务器选择匹配的服务区。若没有权限开启协议或生成授权码，请联系邮箱管理员。
 
 ### 添加和切换账号
+
+<details>
+<summary>配置窗口示例，账号均为虚构</summary>
+
+![配置窗口示例，账号均为虚构](docs/setup.png)
+
+</details>
 
 1. 双击 **[配置网易邮箱.cmd](配置网易邮箱.cmd)**。在「添加或更新账号」中先填完整邮箱地址并选好服务区，最后把新码粘贴到「客户端授权密码 / 授权码」。切换账号或服务区会清空授权码输入框。
 2. 点击 **添加 / 验证并保存**。看到「连接成功」和已保存提示才算完成。验证失败时旧配置会保留。添加第二个邮箱时，填写新地址和该邮箱自己的授权码，原账号可以保留。

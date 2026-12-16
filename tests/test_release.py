@@ -72,6 +72,10 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("配置网易邮箱.cmd", names)
                 self.assertIn("tests/offline.py", names)
                 self.assertIn("build_release.py", names)
+                for doc in ("README.md", "README.en.md"):
+                    for asset in ("docs/digest.gif", "docs/setup.png"):
+                        self.assertIn(f"({asset})".encode(), archive.read(doc))
+                        self.assertEqual(archive.read(asset), (ROOT / asset).read_bytes())
                 self.assertIn("tests/test_release.py", names)
                 for name in ("安装或更新技能.cmd", "配置网易邮箱.cmd"):
                     data = archive.read(name)

@@ -13,6 +13,8 @@ ROOT_FILES = (
     "LICENSE",
     "README.md",
     "README.en.md",
+    "docs/digest.gif",
+    "docs/setup.png",
     "SECURITY.md",
     "CONTRIBUTING.md",
     "RELEASING.md",

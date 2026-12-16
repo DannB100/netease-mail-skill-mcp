@@ -1,12 +1,14 @@
 # NetEase Mail Skill and MCP server
 
-[简体中文](README.md) · [Setup](#set-up-the-skill) · [Windows tests](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [Security](SECURITY.md) · [MIT](LICENSE)
+[**Download the Windows ZIP**](https://github.com/DannB100/netease-mail-skill-mcp/releases/latest/download/netease-mail-windows.zip) · [简体中文](README.md) · [Setup](#set-up-the-skill) · [Account setup](#authorization-codes-and-account-setup) · [Windows tests](https://github.com/DannB100/netease-mail-skill-mcp/actions/workflows/tests.yml) · [Security](SECURITY.md) · [MIT](LICENSE)
 
 Search your inbox, generate on-demand local read-only inbox digests, read threads, extract text from selected attachments and reply from Windows. This independent project provides a Codex Skill, a Python CLI and a local stdio MCP server. NetEase and the schools mentioned here are unaffiliated with the project.
 
 The MCP server starts with eight read-only tools. Draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
 
 ## Try a simulated inbox
+
+![Illustrated offline digest with one task from three messages. The weekly report is due next Friday at 5 PM.](docs/digest.gif)
 
 On Windows with Python 3.11–3.13, extract the ZIP and open PowerShell in the project directory. Installing dependencies requires internet access. The demo uses three synthetic messages and needs no mailbox account.
 
@@ -21,12 +23,60 @@ Look for the weekly report (周报) and its deadline (下周五 17 点, next Fri
 
 ## Set up the Skill
 
-1. Use Windows with Python 3.11–3.13, pip and Tk. Extract the entire ZIP. Run **安装或更新技能.cmd** to install dependencies and copy the Skill to the current user's Codex skills directory. Updates back up replaced files under the Codex home directory.
-2. Enable IMAP in the mailbox web settings. Enable SMTP if you want to send. Generate a client authorization code. Never paste it into a chat, repository or MCP configuration.
-3. Run **配置网易邮箱.cmd**. Enter the full address, select a service, verify the displayed endpoints and enter the client authorization code. Click **添加 / 验证并保存** to verify IMAP and set the default account. Use **设为默认账号** to switch. Removing the active account leaves the default unset.
+1. Use Windows with Python 3.11–3.13, pip and Tk. Extract the entire ZIP. Run **[安装或更新技能.cmd](安装或更新技能.cmd)** to install dependencies and copy the Skill to the current user's Codex skills directory. Updates back up replaced files under the Codex home directory.
+2. Follow the webmail guide for your mailbox to generate a dedicated client authorization code. See [163 personal mail](#163-personal-mail) · [School and enterprise mail](#school-and-enterprise-mail). Never paste it into a chat, repository, screenshot, command-line argument or MCP configuration.
+3. Run **[配置网易邮箱.cmd](配置网易邮箱.cmd)** and follow [Add and switch accounts](#add-and-switch-accounts) to verify and save your account.
 4. Start a new Codex conversation. Try “Use $netease-mail to summarize unread messages from this week. Include deadlines and senders.”
 
 Automatic routing covers 163.com, 126.com, yeah.net, vip.163.com, vip.126.com, 188.com and Shanghai Maritime University student mail. The legacy vip.188.com suffix uses the 188.com endpoints and needs live account verification. For custom NetEase domains, select the enterprise, Hangzhou, overseas or domain-mail preset matching your administrator's [server addresses](README.md#支持的账号). Accounts without client access or with other endpoints are unsupported.
+
+## Authorization codes and account setup
+
+### 163 personal mail
+
+1. Sign in to [163 Mail](https://mail.163.com/) in a desktop browser. Click **设置** (Settings) at the top, to the right of your email address (usually to the left of **手机App**).
+2. Open **POP3/SMTP/IMAP** and locate **IMAP/SMTP服务** (IMAP/SMTP Service). If it is off, click **开启** (Enable) and finish phone verification. Enabling POP3 alone does not work with this tool.
+3. If an authorization code appears right after enabling the service, use it directly. If the service is already enabled without a usable code, click **新增授权密码** or **新增授权码** (Add authorization password/code). If asked for a device name, use a label such as `Codex-Windows` so you can revoke it individually later.
+4. In the local setup window, enter the full address (for example `username@163.com`) and select **自动识别** (Auto-detect). Confirm that IMAP is `imap.163.com` (SSL/TLS 993) and SMTP is `smtp.163.com` (SSL/TLS 465).
+
+Menu labels can vary slightly across webmail versions. See this [authorization code guide](https://consumer.huawei.com/cn/support/content/zh-cn00406699/). For 126, yeah.net and VIP accounts, sign in to their respective webmail portals and check [supported accounts](README.md#支持的账号) for server endpoints.
+
+### School and enterprise mail
+
+Using Shanghai Maritime University student mail as an example (personal mailbox menu labels may not appear here).
+
+1. Sign in to [school webmail](https://mail.stu.shmtu.edu.cn/), click **设置 → 邮箱设置** (Settings → Mailbox Settings) at the top, then select **客户端设置** (Client Settings) under **账号安全** (Account Security) on the left.
+2. Confirm that **IMAP / SMTP协议** (IMAP/SMTP protocol) is checked. Under **非网易官方客户端安全管理（客户端授权密码）** (Third-party client security / client authorization password), click **生成客户端授权密码** (Generate client authorization password), enter a device label if prompted, and complete verification.
+3. In the local setup window, enter the full address `student_id@stu.shmtu.edu.cn` and select **自动识别** (Auto-detect). Confirm that IMAP is `imaphz.qiye.163.com` (SSL/TLS 993) and SMTP is `smtphz.qiye.163.com` (SSL/TLS 994).
+
+For other university or enterprise custom domains, choose the preset matching the server addresses shown in your organization's webmail client settings. If you do not have permission to enable the protocol or generate an authorization code, contact your mailbox administrator.
+
+### Add and switch accounts
+
+<details>
+<summary>Setup window with fictional accounts</summary>
+
+![Setup window with fictional accounts](docs/setup.png)
+
+</details>
+
+You can save multiple accounts locally. Operations use one default account at a time.
+
+1. Run **[配置网易邮箱.cmd](配置网易邮箱.cmd)**. Under **添加或更新账号** (Add or update account), enter the full email address and pick the service region first, then paste the code into **客户端授权密码 / 授权码** (Client authorization password / code). Switching the account or service region clears the code field.
+2. Click **添加 / 验证并保存** (Add / Verify and save). Wait for the connection success and saved confirmation. If verification fails, the previous configuration stays intact. To add another mailbox, enter the new address and its own authorization code. Existing accounts remain saved.
+3. Check the default marker under **已保存账号** (Saved accounts). **测试已保存账号** (Test saved account) only verifies incoming IMAP login for the selected account. To change the active account for subsequent searches, drafts and sending, select the target account and click **设为默认账号** (Set as default). Removing the current default account leaves the default unset until you select another one.
+4. To test incoming (IMAP) and outgoing (SMTP) login separately for the current default account, run the commands below from the project root. Neither command sends mail. Replace `python` with `.\.venv\Scripts\python.exe` when using a virtual environment.
+
+~~~powershell
+python -X utf8 .\netease-mail\scripts\netease.py check
+python -X utf8 .\netease-mail\scripts\netease.py check-smtp
+~~~
+
+`"connected": true` confirms login succeeded for that service. If global read-only mode disables SMTP, incoming IMAP login can still be tested separately.
+
+**Replacing or revoking an authorization code**
+
+ In your webmail portal, locate the old authorization by its device label and revoke it. To keep using the account here, generate a new code, select the same account in the local setup window and click **添加 / 验证并保存** again. Removing an account locally does not revoke the code on the server. Never put authorization codes into chats, screenshots, command-line arguments or GitHub.
 
 ## Run locally
 
