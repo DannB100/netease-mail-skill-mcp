@@ -253,7 +253,8 @@ class IncomingTests(unittest.TestCase):
         self.assertEqual(self.peers[-1].requests, [(1, b"2")])
         for row in (success, retry["results"][0]):
             path = Path(row["saved_as"])
-            self.assertEqual(path.parent, self.directory / f"mail-{row['ref']}")
+            # Windows runners can use an 8.3 alias for the temporary directory.
+            self.assertTrue(path.parent.samefile(self.directory / f"mail-{row['ref']}"))
             self.assertNotEqual(path.name, row["name"])
             self.assertIn(b"ZoneId=3", Path(str(path) + ":Zone.Identifier").read_bytes())
         self.assertEqual(len(list(self.directory.rglob("*.txt"))), 2)
@@ -277,6 +278,17 @@ class IncomingTests(unittest.TestCase):
         self.assertEqual(len(list(blocked.glob("*.txt"))), 2)
 
     def test_organizer_preview_and_results(self):
+        # Match the standalone launcher's process lifetime. Otherwise unrelated
+        # workers in later tests can collect Tk objects on a non-owner thread.
+        subprocess.run(
+            [sys.executable, "-X", "utf8", "-m", "unittest",
+             "test_incoming.IncomingTests.exercise_organizer"],
+            cwd=Path(__file__).resolve().parent,
+            check=True,
+            timeout=30,
+        )
+
+    def exercise_organizer(self):
         root = attachment_manager.tk.Tk()
         root.withdraw()
         ui = attachment_manager.Organizer(root)
