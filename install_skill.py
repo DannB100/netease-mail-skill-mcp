@@ -23,6 +23,7 @@ FILES = (
     "scripts/mail_reader.py",
     "scripts/mail_reply.py",
     "scripts/mail_sender.py",
+    "scripts/mail_timeline.py",
     "scripts/netease.py",
     "scripts/mail_server.py",
     "scripts/setup_mail.pyw",

@@ -20,6 +20,15 @@ DOWNLOAD_DIR = None
 
 
 @server.tool(annotations=readonly)
+def mail_thread(ref: str, folder: str = "INBOX", limit: StrictInt = 50) -> dict:
+    """按原信 ref 和 folder 只读查看默认账号的会话时间线，仅查收件箱和已发送邮件头。
+    每个文件夹最近 1–200 封，另含原信。检查 partial、folders、cycle。按 stored_at 排列。
+    关联只代表邮件头引用，不验证身份。查看正文须使用各行自己的 folder 和 ref。
+    """
+    return mail.run(mail.thread, ref=ref, folder=folder, limit=limit)
+
+
+@server.tool(annotations=readonly)
 def pending_replies(days: StrictInt = 7, recipient: str = "", limit: StrictInt = 100) -> dict:
     """按需查默认账号最近 1–90 天的待回复候选。recipient 筛选收件人或抄送人，每文件夹最新 1–200 封。
     仅查已发送和收件箱邮件头。分别说明 candidate、review、related 和 partial，不能断言未回复。

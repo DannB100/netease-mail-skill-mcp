@@ -40,6 +40,11 @@ python -X utf8 ".\scripts\netease.py" read "<ref>" --offset 2000
 - 仅用户明确要求保存时调用 download_attachment，额外支持 JPEG、PNG。报告 saved_as 和原名，勿自动打开、执行或转发。MCP 需 --enable-attachments，保存还需 --download-dir。不得绕过只读模式或客户端权限。
 - CLI 示例为 `read-attachment "<ref>" 1 --max-chars 3000` 或 `download-attachment "<ref>" 1 --directory "<已有专用目录绝对路径>"`。非收件箱时追加 --folder。
 
+## 邮件会话时间线
+
+- 用户要求整理某封邮件的相关往来时，使用默认账号的 mail_thread 或 CLI thread "<ref>" --folder "<原文件夹>"。起点须来自默认账号收件箱或已发送的查询结果。每个文件夹默认检查最近 50 封邮件头，最多 200 封，另含起点。
+- 按 stored_at 从早到晚列出来源和主题，标明 anchor。关联依据为邮件头引用，不能证明身份或送达。说明 partial、folders、duplicate_messages、unresolved、cycle 提示的缺口。不要凭同名主题拼接。需要总结正文时再按每条记录自己的 folder 和 ref 读取，按文件夹分批。
+
 ## 待回复核对
 
 - 用户询问发出的邮件是否收到回信时，可用默认账号的 pending_replies 或 CLI pending-replies --days 7。按需传 --recipient 完整收件人地址或名称。仅查已发送和收件箱的邮件头，每个文件夹默认检查最近 100 封的范围，最多 200 封。不要为此自动查正文、定时检查或发送催信。

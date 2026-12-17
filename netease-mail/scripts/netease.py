@@ -21,6 +21,7 @@ import mail_incoming
 import mail_providers
 import mail_reply
 import mail_sender
+import mail_timeline
 import win32cred  # noqa: F401 - setup compatibility
 from imapclient.imap_utf7 import decode as decode_folder
 from imapclient.imap_utf7 import encode as encode_folder
@@ -184,6 +185,39 @@ def _sent_folders(folders):
         f["name"] for f in folders
         if not f["roles"] and f["name"].casefold() in ("已发送", "已发送邮件", "sent", "sent items")
     ]
+
+
+def thread(ref, folder="INBOX", limit=50):
+    """Read one default-account conversation from INBOX and the unique Sent folder."""
+    parse_ref(ref)
+    mailbox_name(folder)
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise MailError("每个文件夹允许检查 1–200 封邮件。")
+    account = credentials()
+    with connection(account) as (client, address):
+        sent = _sent_folders(_folders(client))
+        sent_name = sent[0] if len(sent) == 1 and sent[0].upper() != "INBOX" else None
+        if folder.upper() == "INBOX":
+            primary, secondary = ("inbox", "INBOX"), ("sent", sent_name)
+        elif folder == sent_name:
+            primary, secondary = ("sent", sent_name), ("inbox", "INBOX")
+        else:
+            raise MailError("时间线仅支持收件箱和可唯一确定的已发送文件夹。")
+
+        def scan(role, name, anchor=""):
+            _, prefix, total = _selected(client, address, account, mailbox_name(name))
+            return mail_timeline.scan(client, prefix, total, name, role, limit, anchor)
+
+        rows, first = scan(*primary, anchor=ref)
+        if secondary[1] is None:
+            other = {"ok": False, "role": "sent", "error": "无法唯一确定已发送文件夹。"}
+        else:
+            try:
+                more, other = scan(*secondary)
+                rows.extend(more)
+            except MailError as exc:
+                other = {"ok": False, "role": secondary[0], "folder": secondary[1], "error": str(exc)}
+    return mail_timeline.assemble(rows, [first, other], ref)
 
 
 def pending_replies(days=7, recipient="", limit=100):
@@ -753,6 +787,11 @@ def main():
     parser = argparse.ArgumentParser(description="网易邮箱收信、预览与确认发信")
     sub = parser.add_subparsers(required=True)
     sub.add_parser("check", help="验证连接并获取收件箱总数").set_defaults(action=check)
+    timeline = sub.add_parser("thread", help="只读查看收件箱和已发送之间的会话时间线")
+    timeline.set_defaults(action=thread)
+    timeline.add_argument("ref", help="原信的邮件标识")
+    timeline.add_argument("--folder", default="INBOX", help="原信所在的收件箱或已发送文件夹")
+    timeline.add_argument("--limit", type=int, default=50, help="每文件夹最近 1–200 封，另含原信")
     pending = sub.add_parser("pending-replies", help="只读核对近期已发送邮件可能缺少的回信")
     pending.set_defaults(action=pending_replies)
     pending.add_argument("--days", type=int, default=7, help="最近 1–90 天，含今天，默认 7 天")

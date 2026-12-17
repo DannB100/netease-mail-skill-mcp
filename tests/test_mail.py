@@ -393,6 +393,12 @@ class LocalTests(unittest.TestCase):
         ref = cli("search", "--body", "项目交付", "--limit", "1")["messages"][0]["ref"]
         draft = cli("draft-reply", ref)
         weekly = cli("search", "--subject", "周报")["messages"][0]["ref"]
+        timeline = cli("thread", weekly)
+        self.assertEqual([m["role"] for m in timeline["messages"]], ["inbox", "sent", "inbox"])
+        self.assertTrue(timeline["messages"][-1]["anchor"])
+        middle = timeline["messages"][1]
+        self.assertEqual(cli("thread", middle["ref"], "--folder", middle["folder"])["count"], 3)
+        self.assertFalse(cli("thread", middle["ref"], expected=1)["ok"])
         self.assertIn("下周五 17 点", cli("draft-reply", weekly)["draft"]["body"])
         brief = cli("draft-reply", weekly, "--style", "concise")
         self.assertEqual(brief["style"], "concise")
@@ -458,6 +464,13 @@ class LocalTests(unittest.TestCase):
                 hits = await call("search_mail", body="明天确认", limit=1)
                 trace = await call("delivery_check", message_id="<demo-9@example.org>", limit=1)
                 pending = await call("pending_replies", days=7)
+                self.assertTrue(tools["mail_thread"].annotations.readOnlyHint)
+                sent = pending["messages"][0]
+                thread = await call("mail_thread", ref=sent["ref"], folder=pending["folders"][0]["folder"])
+                self.assertEqual(thread["count"], 3)
+                self.assertFalse(thread["partial"])
+                self.assertEqual(thread["messages"][-1]["parent_ref"], sent["ref"])
+                self.assertTrue((await session.call_tool("mail_thread", {"ref": sent["ref"], "limit": True})).isError)
                 self.assertEqual(pending["counts"]["candidate"], 2)
                 self.assertTrue((await session.call_tool("pending_replies", {"days": True})).isError)
                 self.assertTrue(trace["folders"][0]["older_unchecked"])
@@ -528,6 +541,7 @@ class LocalTests(unittest.TestCase):
                         "draft_reply",
                         "delivery_check",
                         "pending_replies",
+                        "mail_thread",
                     },
                 )
                 self.assertTrue(all(t.annotations.readOnlyHint for t in tools))

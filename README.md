@@ -158,6 +158,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | draft_reply | draft-reply | 根据原信拟回复，可编辑，不保存、不发送 |
 | delivery_check | delivery-check | 按完整 Message-ID 只读核对已发送副本和关联记录 |
 | pending_replies | pending-replies | 核对近期已发送邮件可能缺少的回信（开发版） |
+| mail_thread | thread | 从一封邮件查看收件箱与已发送里的关联往来（开发版） |
 | save_draft | save-draft | 新增单收件人纯文本草稿，MCP 需开启 --enable-drafts |
 | check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
@@ -327,6 +328,26 @@ python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first
 | 低优先级 `low` | 未标星且正文完整的推广邮件 |
 
 规则不计算剩余时间，也不验证发件人身份。示例中的周报因同时有待办和截止时间而排在高优先级组。请核对原文，确认时间是否对应这项待办。
+
+### 邮件会话时间线
+
+当前 main 分支支持，v1.1.0 安装包尚未包含。可以问「从这封周报邮件开始，按时间列出相关往来，标明哪些是我发出的。」只读查看默认账号的收件箱和已发送邮件头，不读取正文、密送字段或附件。
+
+以下命令从模拟邮箱里搜索周报，再显示同一会话中的三封邮件。
+
+~~~powershell
+$demo = ".\tests\offline.py"
+$item = (python -X utf8 $demo search --subject "周报" | ConvertFrom-Json).messages[0]
+$timeline = python -X utf8 $demo thread $item.ref --limit 50 | ConvertFrom-Json
+$timeline.messages | Format-Table stored_at, folder, subject, anchor, link
+$timeline.folders
+~~~
+
+真实邮箱使用 `netease.py thread "<ref>" --folder "INBOX"` 或 MCP 的 `mail_thread`。从已发送邮件开始时，传入该邮件的 `ref` 和实际文件夹名。也可从待回复核对结果进入。
+
+- 默认检查每个文件夹最近 50 封，`limit` 可设为 1–200。起点在窗口之外时额外读取该封邮件头。结果按服务器入箱时间 `stored_at` 从早到晚排列，`anchor` 标记起点。
+- 使用唯一的 Message-ID 与 In-Reply-To 关联。没有直接引用时尝试 References 的最后一个编号。相同标题不会自动合并。引用关系不能证明身份、送达或已读。
+- `partial` 为真时，检查文件夹扫描范围、缺失和异常引用。重复编号会跳过。若起点无有效编号或编号不唯一，工具会停止。需要查看某封正文时使用该行自己的 `folder` 和 `ref`。
 
 ### 哪些发出的邮件可能还没收到回复
 

@@ -106,6 +106,7 @@ Other stdio clients can use the same absolute Python executable and script path.
 | --- | --- | --- |
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
 | Pending replies | pending_replies (main only) | Default, read-only |
+| Conversation timeline | mail_thread (main only) | Default, read-only |
 | Cross-account search and reading | search_accounts, read_account, digest_accounts (main only) | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
 | Extract text | read_attachment | `--enable-attachments` |
@@ -168,6 +169,12 @@ Run `digest` or call `inbox_digest` for the latest 5 messages by default, up to 
 SMTP acceptance returns `accepted: true` with `delivery: unverified`. Keep the original bracketed Message-ID. Use `delivery-check "<message-id>"` or MCP `delivery_check` with the same account. Try the offline example with `python tests/offline.py delivery-check "<demo-9@example.org>"`.
 
 Only selected headers from the latest 30 messages per folder are checked (1–100 via `--limit`). Look for `sent_copy` in Sent, and `related` or `possible_dsn` in Inbox and Junk. Confirm the sender and status separately. Check `partial`, folder errors, missing headers and older messages outside the scan. Reports referencing the original only in the body can be missed. Verify receipt at the destination before considering a retry.
+
+## Conversation timeline
+
+Available on main after v1.1.0. Pass a search result's `ref` and original folder to `thread "<ref>" --folder INBOX` or MCP `mail_thread`. The default account's INBOX and Sent scans fetch only headers for the latest 50 messages per folder (1–200 with `--limit`), plus the selected message if older.
+
+The timeline follows unique Message-ID matches in both directions using In-Reply-To, falling back to the final References entry when direct references are absent. Equal subjects alone never join conversations. Results are sorted by server storage time. Inspect `partial`, folder reports, duplicate counts and cycles before drawing conclusions. Use each row's own `folder` and `ref` to read its body separately.
 
 ## Checking for pending replies
 

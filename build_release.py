@@ -41,6 +41,7 @@ TEST_FILES = (
     "test_release.py",
     "test_reply_styles.py",
     "test_sender.py",
+    "test_timeline.py",
 )
 
 
