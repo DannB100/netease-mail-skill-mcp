@@ -41,6 +41,7 @@ python -X utf8 ".\scripts\netease.py" read "<ref>" --offset 2000
 
 ## 拟回复与保存草稿
 
+- 风格用 MCP style 或 CLI --style 指定，正式 formal、简洁 concise、礼貌 polite（默认）。旧版没有此参数时使用默认模板再润色。把 review_notes 单独展示给用户，尤其是无需回复、多个期限或日程变化。提醒不得写进正文。不要把候选时间解释成用户的承诺。
 - 要求拟回复或生成草稿时，使用 draft_reply 或 CLI draft-reply "<ref>"，参数 --folder 与搜索一致。返回 draft 供编辑。结合用户要求、摘要和原文润色，避免虚构承诺、付款、参会、附件或完成情况。展示收件人、主题和正文，默认到此为止，不保存、不发送、不安排定时任务。
 - 只建议 From 中的单个地址。reply_to_ignored 为真时提示核对地址，不自动改投 Reply-To。threaded 为假时说明无法关联原信。partial_message 为真时先核对原文。
 - 用户明确要求写入网易草稿箱时才使用 save_draft 或 CLI save-draft，将核对后的 draft 对象以 UTF-8 JSON 从标准输入传入。每次新增一份，结果不明时请核对草稿箱，不重复提交。MCP 需单独启用 --enable-drafts，全局只读模式禁止保存。保存不代表获准发送。

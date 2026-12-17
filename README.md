@@ -324,13 +324,27 @@ python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first
 
 ### 回复草稿
 
-可以说「帮我给最新的周报邮件拟个回复，先给我看」。程序按本地模板生成可编辑的中文初稿，智能体可按你的要求润色。默认不保存、不发送。以下示例使用模拟邮箱。
+可以说「给这封会议邀请拟个简洁的回复，先别答应出席」。程序用本地规则区分邀请、提交要求、一般待办和通知，生成可编辑的中文初稿。智能体可按你的要求润色。默认不保存、不发送。
+
+当前 main 分支支持以下三种风格，v1.0.0 安装包只支持默认模板。CLI 使用 `--style`，MCP 的 `draft_reply` 使用 `style`。以会议邀请为例。
+
+| 风格 | 参数 | 回复正文示例 |
+| --- | --- | --- |
+| 正式 | `formal` | 您好，感谢您的邀请。是否能够出席，尚需核对日程后再作确认。 |
+| 简洁 | `concise` | 谢谢邀请，能否出席还需核对日程。 |
+| 礼貌（默认） | `polite` | 您好，谢谢您的邀请！我还需要看一下日程，暂时无法确认是否参加。 |
+
+用模拟周报查看简洁版和提醒。
 
 ~~~powershell
 $py = ".\.venv\Scripts\python.exe"
 $item = (& $py -X utf8 tests\offline.py search --subject "周报" | ConvertFrom-Json).messages[0]
-& $py -X utf8 tests\offline.py draft-reply $item.ref
+$preview = & $py -X utf8 tests\offline.py draft-reply $item.ref --style concise | ConvertFrom-Json
+$preview.draft.body
+$preview.review_notes
 ~~~
+
+示例保留「下周五 17 点」，并单独提醒原信写了「无需回复」。检测到多个截止时间、取消或改期、正文不完整时，模板不引用具体日期。请核对原文。顶层的 `style` 和 `review_notes` 仅供预览，不写入草稿。
 
 真实邮箱使用 `draft-reply "<ref>"`。仅建议原信 From 地址，不自动改投 Reply-To。核对地址、正文和时间。缺少有效 Message-ID 时返回独立草稿。识别出的验证、推广及自动通知类邮件会跳过。
 

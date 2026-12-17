@@ -18,6 +18,7 @@ import mail_digest
 import mail_evidence
 import mail_incoming
 import mail_providers
+import mail_reply
 import mail_sender
 import win32cred  # noqa: F401 - setup compatibility
 from imapclient.imap_utf7 import decode as decode_folder
@@ -517,8 +518,10 @@ def send_mail(
     return mail_sender.submit(account, message, confirmation, payloads)
 
 
-def draft_reply(ref, folder="INBOX"):
+def draft_reply(ref, folder="INBOX", style: mail_reply.Style = "polite"):
     """Prepare editable reply fields only. No APPEND, tickets or SMTP."""
+    if style not in mail_reply.STYLES:
+        raise MailError("草稿风格请选择 formal、concise 或 polite。")
     parse_ref(ref)
     account = credentials()
     with inbox(account=account, folder=folder) as (client, prefix, _):
@@ -551,13 +554,7 @@ def draft_reply(ref, folder="INBOX"):
         threaded = len(ids) == 1 and bool(MESSAGE_ID.fullmatch(str(ids[0]).strip()))
     subject = re.sub(r"^(?:(?:re|回复)\s*[:：]\s*)+", "", info["subject"], flags=re.IGNORECASE)
     subject = re.sub(r"[\u202a-\u202e\u2066-\u2069]", "", subject)
-    body = {
-        "meeting": "您好，\n\n感谢邀请，会议安排已收到。我还需要核对日程，暂未确认是否参加。",
-        "action": "您好，\n\n来信已收到，谢谢提醒。相关事项我还需要进一步核实。",
-    }.get(info["category"], "您好，\n\n您的邮件已收到，谢谢告知。")
-    if info["deadlines"]:
-        when = info["deadlines"][0]["mention"]
-        body = f"您好，\n\n谢谢提醒。邮件中提到的时间「{when}」我已留意，具体安排还需要核实。"
+    body, notes = mail_reply.render(info, row.get("body") or "", style)
     draft = {
         "sender": account[0],
         "to": [dest],
@@ -568,6 +565,8 @@ def draft_reply(ref, folder="INBOX"):
         draft.update(reply_ref=ref, reply_folder=folder)
     return {
         "draft": draft,
+        "style": style,
+        "review_notes": notes,
         "saved": False,
         "sent": False,
         "threaded": threaded,
@@ -688,6 +687,7 @@ def main():
     draft = sub.add_parser("draft-reply", help="只读拟回复，不保存、不发送")
     draft.add_argument("ref")
     draft.add_argument("--folder", default="INBOX")
+    draft.add_argument("--style", choices=mail_reply.STYLES, default="polite", help="正式、简洁或礼貌（默认）")
     draft.set_defaults(action=draft_reply)
     sub.add_parser("save-draft", help="从标准输入读取 draft 并新增到草稿箱，不发送").set_defaults(
         action=save_draft_input

@@ -166,6 +166,8 @@ Only selected headers from the latest 30 messages per folder are checked (1–10
 
 Use `draft-reply "<ref>"` or `draft_reply` to generate an editable Chinese template without saving or sending. Check the suggested From address, ignored Reply-To and any quoted dates. Without a valid Message-ID the draft is unthreaded.
 
+On main after v1.0.0, choose `formal`, `concise` or `polite` (default) with CLI `--style` or MCP `style`. Local rules distinguish invitations, submission requests, general tasks and notices. A single deadline keeps the original wording. The template omits dates for incomplete messages, multiple deadlines and detected changes or cancellations. Read `review_notes` for warnings such as “no reply needed”. Both `style` and `review_notes` stay outside the editable `draft`.
+
 Only when requested, pass the reviewed `draft` object to `save_draft` or as UTF-8 JSON on standard input to `save-draft`. Each call adds one plain-text draft for one recipient using IMAP. Read-only mode blocks this operation. Check the Drafts folder before retrying after a connection failure.
 
 ## Send and reply

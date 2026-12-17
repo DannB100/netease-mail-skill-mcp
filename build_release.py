@@ -38,6 +38,7 @@ TEST_FILES = (
     "test_multi_search.py",
     "test_providers.py",
     "test_release.py",
+    "test_reply_styles.py",
     "test_sender.py",
 )
 
