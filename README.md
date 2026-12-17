@@ -4,7 +4,9 @@
 
 在 Windows 上用自然语言处理网易邮箱。可以在 Codex 中安装 Skill，在支持本地 stdio 的客户端中接入 MCP，或直接使用 Python 命令行。平时使用默认账号，也可按需[跨账号搜索](#跨账号搜索)。
 
-> **默认只读** · MCP 默认只开放查询和拟稿。保存草稿、获取附件、发送邮件分别开启。发送前须在本机逐封确认。授权码只填在本机配置窗口，切勿粘贴到聊天或 Issue。
+> **默认只读** · MCP 默认只开放查询和拟稿。跨账号访问、保存草稿、获取附件和发送邮件分别开启。发送前须在本机逐封确认。授权码只填在本机配置窗口，切勿粘贴到聊天或 Issue。
+
+**v1.1.0** 新增[跨账号搜索](#跨账号搜索)、[阅读优先级](#哪些邮件值得先看)和[三种回复风格](#回复草稿)。从旧版升级时，先把新版 ZIP 解压到新目录。使用 Skill 时重新运行「安装或更新技能.cmd」，然后开启新对话。使用 MCP 时请按下方说明安装依赖，将客户端的脚本路径指向新目录并重启。已保存的邮箱无需重新添加。
 
 | 可以这样问 | 会得到什么 |
 | --- | --- |
@@ -147,8 +149,8 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | check_inbox | check | 测试已保存的账号，获取收件箱总数 |
 | list_folders | folders | 列出可选的文件夹名称和服务器提供的角色 |
 | search_mail | search | 按文件夹、日期、标记、地址、主题或正文关键词筛选邮件 |
-| search_accounts | search --account 或 --all-accounts | 合并多个账号的搜索结果，需开启 --enable-multi-account |
-| read_account | read --account | 按搜索结果的来源账号读取，需开启 --enable-multi-account |
+| search_accounts | search --account 或 --all-accounts | 合并多个账号的搜索结果，MCP 需开启 --enable-multi-account |
+| read_account | read --account | 按搜索结果的来源账号读取，MCP 需开启 --enable-multi-account |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
@@ -163,7 +165,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 
 ## 跨账号搜索
 
-当前 main 分支支持，v1.0.0 安装包尚未包含。可以问「在我所有已保存的邮箱里各找最近 5 封未读，按收件时间合并，标明来源邮箱」。普通搜索仍只查默认账号。
+可以问「在我所有已保存的邮箱里各找最近 5 封未读，按收件时间合并，标明来源邮箱」。普通搜索仍只查默认账号。
 
 在项目根目录试用两个模拟邮箱，无需配置账号。以下示例筛选未读邮件，再按来源读取最新一封。
 
@@ -183,7 +185,7 @@ python -X utf8 $cli search --account demo@163.com --account student@stu.shmtu.ed
 ~~~
 
 - MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。仅开放只读搜索和单封阅读，不改变默认账号或发信身份。
-- 每次最多 5 个账号，`limit` 为每账号 1–10 封。按服务器收件时间合并本轮结果。不是全邮箱的全局前 N 封。检查 `accounts` 各项的 `ok`、`missing`、`partial_bodies`。部分账号失败仍会保留其余结果，`partial` 为真时需说明遗漏。
+- 每次最多 5 个账号，`limit` 为每账号 1–10 封。只在本轮取回的结果中按服务器收件时间排序。检查 `accounts` 各项的 `ok`、`missing`、`partial_bodies`。部分账号失败仍会保留其余结果，`partial` 为真时需说明遗漏。
 - 即使 `partial` 为假也可能还有下一页。各邮箱单独翻页，保留原筛选条件，仅指定返回 `next_cursor` 的一个账号并传 `--cursor`。跨账号结果不能直接用于其他账号的拟稿、附件或发信操作。
 
 ## 正文搜索和收件附件
@@ -289,7 +291,7 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 
 ### 哪些邮件值得先看
 
-当前 main 分支支持阅读优先级，v1.0.0 安装包尚未包含此功能。可以问「最近 10 封未读里，建议先看哪几封？把需要人工核实的单独列出来。」
+可以问「最近 10 封未读里，建议先看哪几封？把需要人工核实的单独列出来。」
 
 ~~~powershell
 python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first
@@ -326,7 +328,7 @@ python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first
 
 可以说「给这封会议邀请拟个简洁的回复，先别答应出席」。程序用本地规则区分邀请、提交要求、一般待办和通知，生成可编辑的中文初稿。智能体可按你的要求润色。默认不保存、不发送。
 
-当前 main 分支支持以下三种风格，v1.0.0 安装包只支持默认模板。CLI 使用 `--style`，MCP 的 `draft_reply` 使用 `style`。以会议邀请为例。
+CLI 使用 `--style`，MCP 的 `draft_reply` 使用 `style`。以会议邀请为例。
 
 | 风格 | 参数 | 回复正文示例 |
 | --- | --- | --- |

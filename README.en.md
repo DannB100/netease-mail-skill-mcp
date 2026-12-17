@@ -4,7 +4,9 @@
 
 Search your inbox, generate on-demand local read-only inbox digests, read threads, extract text from selected attachments and reply from Windows. This independent project provides a Codex Skill, a Python CLI and a local stdio MCP server. NetEase and the schools mentioned here are unaffiliated with the project.
 
-The MCP server starts with eight read-only tools. Draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
+The MCP server starts with eight read-only tools. Cross-account access, draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
+
+**v1.1.0** adds [cross-account search](#cross-account-search), [reading priorities](#inbox-digest) and [three reply styles](#reply-drafts). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
 ## Try a simulated inbox
 
@@ -132,7 +134,7 @@ Replace the reference with a search result and the number with its one-based att
 
 ### Cross-account search
 
-Available on main after v1.0.0. Try two simulated inboxes with `python -X utf8 tests\offline.py search --all-accounts --unread --limit 5`. For real accounts, run `search` on `netease.py` with one `--account ADDRESS` per saved mailbox or explicitly choose `--all-accounts`. Use `read REF --account ADDRESS` with the original folder.
+Try two simulated inboxes with `python -X utf8 tests\offline.py search --all-accounts --unread --limit 5`. For real accounts, run `search` on `netease.py` with one `--account ADDRESS` per saved mailbox or explicitly choose `--all-accounts`. Use `read REF --account ADDRESS` with the original folder.
 
 For MCP, restart with `--enable-multi-account`. Pass either an address list in `accounts` or `all_accounts=true` to `search_accounts`. Use the original `account`, `ref` and `folder` with `read_account`. Both tools are read-only and leave the default and sending identity unchanged.
 
@@ -140,7 +142,7 @@ Search up to five accounts, with 1–10 results per account. Only the retrieved 
 
 ### Inbox digest
 
-On `main` (after v1.0.0), try `python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first`. The CLI flag or MCP `priority_first=true` sorts only the current page, preserving order within groups. The default order stays unchanged. See `priority_counts` for page totals and `priority_reason` for each suggestion.
+Try `python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first`. The CLI flag or MCP `priority_first=true` sorts only the current page, preserving order within groups. The default order stays unchanged. See `priority_counts` for page totals and `priority_reason` for each suggestion.
 
 The order is `high` (starred or both a task and a deadline), `review` (verification, security, truncated or failed reads, even if starred), `normal` (other messages), then `low` (unstarred promotions). Check whether a deadline actually applies to the task. Ranking does not measure urgency or establish sender trust.
 
@@ -166,7 +168,7 @@ Only selected headers from the latest 30 messages per folder are checked (1–10
 
 Use `draft-reply "<ref>"` or `draft_reply` to generate an editable Chinese template without saving or sending. Check the suggested From address, ignored Reply-To and any quoted dates. Without a valid Message-ID the draft is unthreaded.
 
-On main after v1.0.0, choose `formal`, `concise` or `polite` (default) with CLI `--style` or MCP `style`. Local rules distinguish invitations, submission requests, general tasks and notices. A single deadline keeps the original wording. The template omits dates for incomplete messages, multiple deadlines and detected changes or cancellations. Read `review_notes` for warnings such as “no reply needed”. Both `style` and `review_notes` stay outside the editable `draft`.
+Choose `formal`, `concise` or `polite` (default) with CLI `--style` or MCP `style`. Local rules distinguish invitations, submission requests, general tasks and notices. A single deadline keeps the original wording. The template omits dates for incomplete messages, multiple deadlines and detected changes or cancellations. Read `review_notes` for warnings such as “no reply needed”. Both `style` and `review_notes` stay outside the editable `draft`.
 
 Only when requested, pass the reviewed `draft` object to `save_draft` or as UTF-8 JSON on standard input to `save-draft`. Each call adds one plain-text draft for one recipient using IMAP. Read-only mode blocks this operation. Check the Drafts folder before retrying after a connection failure.
 
