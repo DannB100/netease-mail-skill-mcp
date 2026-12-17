@@ -6,7 +6,7 @@ Search your inbox, generate on-demand local read-only inbox digests, read thread
 
 The MCP server starts with read-only tools. Cross-account access, draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
 
-**v1.1.0** adds [cross-account search](#cross-account-search), [reading priorities](#inbox-digest) and [three reply styles](#reply-drafts). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
+**v1.2.0** adds [cross-account digests](#inbox-digest), [pending reply checks](#checking-for-pending-replies) and a [conversation timeline](#conversation-timeline). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
 ## Try a simulated inbox
 
@@ -105,9 +105,9 @@ Other stdio clients can use the same absolute Python executable and script path.
 | Access | MCP tools | Configuration |
 | --- | --- | --- |
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
-| Pending replies | pending_replies (main only) | Default, read-only |
-| Conversation timeline | mail_thread (main only) | Default, read-only |
-| Cross-account search and reading | search_accounts, read_account, digest_accounts (main only) | `--enable-multi-account` |
+| Pending replies | pending_replies | Default, read-only |
+| Conversation timeline | mail_thread | Default, read-only |
+| Cross-account search and reading | search_accounts, read_account, digest_accounts | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
 | Extract text | read_attachment | `--enable-attachments` |
 | Save a selected attachment | download_attachment | Also set `--download-dir` to an existing, dedicated local NTFS directory |
@@ -144,7 +144,7 @@ Search up to five accounts, with 1–10 results per account. Only the retrieved 
 
 ### Inbox digest
 
-**Cross-account digests** are available on main after v1.1.0. Try `python -X utf8 tests\offline.py digest --all-accounts --unread --priority-first --limit 2`. Use repeated `--account ADDRESS` options to restrict the scope. The opt-in MCP tool `digest_accounts` takes either an `accounts` list or `all_accounts=true`. The existing `inbox_digest` stays limited to the default account.
+**Cross-account digests** combine selected accounts in a single read-only report. Try `python -X utf8 tests\offline.py digest --all-accounts --unread --priority-first --limit 2`. Use repeated `--account ADDRESS` options to restrict the scope. The opt-in MCP tool `digest_accounts` takes either an `accounts` list or `all_accounts=true`. The existing `inbox_digest` stays limited to the default account.
 
 Each account contributes up to 10 messages (default 5) from up to five mailboxes. The digest reads body excerpts and masks recognized verification codes. The merged page is ordered by receipt time within each priority group. Inspect `partial` for missing, truncated or failed reads, check each account's `ok` and continue with its own `next_cursor` one account at a time.
 
@@ -172,13 +172,13 @@ Only selected headers from the latest 30 messages per folder are checked (1–10
 
 ## Conversation timeline
 
-Available on main after v1.1.0. Pass a search result's `ref` and original folder to `thread "<ref>" --folder INBOX` or MCP `mail_thread`. The default account's INBOX and Sent scans fetch only headers for the latest 50 messages per folder (1–200 with `--limit`), plus the selected message if older.
+Pass a search result's `ref` and original folder to `thread "<ref>" --folder INBOX` or MCP `mail_thread`. The default account's INBOX and Sent scans fetch only headers for the latest 50 messages per folder (1–200 with `--limit`), plus the selected message if older.
 
 The timeline follows unique Message-ID matches in both directions using In-Reply-To, falling back to the final References entry when direct references are absent. Equal subjects alone never join conversations. Results are sorted by server storage time. Inspect `partial`, folder reports, duplicate counts and cycles before drawing conclusions. Use each row's own `folder` and `ref` to read its body separately.
 
 ## Checking for pending replies
 
-Available on main after v1.1.0. Try `python -X utf8 tests\offline.py pending-replies --days 7` or use MCP `pending_replies`. The default account's Sent and INBOX scans use headers only. The window covers 1–90 calendar days including today (default 7), within the latest 1–200 messages per folder (default 100). Filter To or Cc with `--recipient`. Use a full address for group mail.
+Try `python -X utf8 tests\offline.py pending-replies --days 7` or use MCP `pending_replies`. The default account's Sent and INBOX scans use headers only. The window covers 1–90 calendar days including today (default 7), within the latest 1–200 messages per folder (default 100). Filter To or Cc with `--recipient`. Use a full address for group mail.
 
 Treat `candidate` as no match in this scan. A `related` message directly references the original ID, matches the target address and passes the server timestamp check. Indirect references, detected automated mail and ambiguous recipients require `review`. Check `partial` and both folder reports. Missing sent copies, other folders or replies without references can leave gaps. No reminders are sent or scheduled.
 

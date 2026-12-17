@@ -6,7 +6,7 @@
 
 > **默认只读** · MCP 默认只开放查询和拟稿。跨账号访问、保存草稿、获取附件和发送邮件分别开启。发送前须在本机逐封确认。授权码只填在本机配置窗口，切勿粘贴到聊天或 Issue。
 
-**v1.1.0** 新增[跨账号搜索](#跨账号搜索)、[阅读优先级](#哪些邮件值得先看)和[三种回复风格](#回复草稿)。从旧版升级时，先把新版 ZIP 解压到新目录。使用 Skill 时重新运行「安装或更新技能.cmd」，然后开启新对话。使用 MCP 时请按下方说明安装依赖，将客户端的脚本路径指向新目录并重启。已保存的邮箱无需重新添加。
+**v1.2.0** 新增[跨账号摘要](#跨账号摘要)、[待回复核对](#哪些发出的邮件可能还没收到回复)和[邮件会话时间线](#邮件会话时间线)。从旧版升级时，先把新版 ZIP 解压到新目录。使用 Skill 时重新运行「安装或更新技能.cmd」，然后开启新对话。使用 MCP 时请按下方说明安装依赖，将客户端的脚本路径指向新目录并重启。已保存的邮箱无需重新添加。
 
 | 可以这样问 | 会得到什么 |
 | --- | --- |
@@ -150,15 +150,15 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | list_folders | folders | 列出可选的文件夹名称和服务器提供的角色 |
 | search_mail | search | 按文件夹、日期、标记、地址、主题或正文关键词筛选邮件 |
 | search_accounts | search --account 或 --all-accounts | 合并多个账号的搜索结果，MCP 需开启 --enable-multi-account |
-| digest_accounts | digest --account 或 --all-accounts | 跨账号摘要与优先级统计，MCP 需开启 --enable-multi-account（开发版） |
+| digest_accounts | digest --account 或 --all-accounts | 跨账号摘要与优先级统计，MCP 需开启 --enable-multi-account |
 | read_account | read --account | 按搜索结果的来源账号读取，MCP 需开启 --enable-multi-account |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
 | draft_reply | draft-reply | 根据原信拟回复，可编辑，不保存、不发送 |
 | delivery_check | delivery-check | 按完整 Message-ID 只读核对已发送副本和关联记录 |
-| pending_replies | pending-replies | 核对近期已发送邮件可能缺少的回信（开发版） |
-| mail_thread | thread | 从一封邮件查看收件箱与已发送里的关联往来（开发版） |
+| pending_replies | pending-replies | 核对近期已发送邮件可能缺少的回信 |
+| mail_thread | thread | 从一封邮件查看收件箱与已发送里的关联往来 |
 | save_draft | save-draft | 新增单收件人纯文本草稿，MCP 需开启 --enable-drafts |
 | check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
@@ -193,7 +193,7 @@ python -X utf8 $cli search --account demo@163.com --account student@stu.shmtu.ed
 
 ### 跨账号摘要
 
-当前 main 分支已支持，v1.1.0 安装包尚未包含。可以问「把所有已保存邮箱各自最近 5 封未读合在一起，按优先级列出待办和截止时间，注明来源和没查到的账号。」
+可以问「把所有已保存邮箱各自最近 5 封未读合在一起，按优先级列出待办和截止时间，注明来源和没查到的账号。」
 
 用两个模拟邮箱试一下。下例先显示优先级和待办，再核对每个账号是否查全。
 
@@ -331,7 +331,7 @@ python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first
 
 ### 邮件会话时间线
 
-当前 main 分支支持，v1.1.0 安装包尚未包含。可以问「从这封周报邮件开始，按时间列出相关往来，标明哪些是我发出的。」只读查看默认账号的收件箱和已发送邮件头，不读取正文、密送字段或附件。
+可以问「从这封周报邮件开始，按时间列出相关往来，标明哪些是我发出的。」只读查看默认账号的收件箱和已发送邮件头，不读取正文、密送字段或附件。
 
 以下命令从模拟邮箱里搜索周报，再显示同一会话中的三封邮件。
 
@@ -351,7 +351,7 @@ $timeline.folders
 
 ### 哪些发出的邮件可能还没收到回复
 
-当前 main 分支支持，v1.1.0 安装包尚未包含。可以问「过去 7 天发给李老师的邮件，哪些还没找到回信？把不确定的单独列出来。」只按需检查默认账号的已发送和收件箱，不下载正文或附件，不设置提醒，也不自动催信。
+可以问「过去 7 天发给李老师的邮件，哪些还没找到回信？把不确定的单独列出来。」只按需检查默认账号的已发送和收件箱，不下载正文或附件，不设置提醒，也不自动催信。
 
 ~~~powershell
 # 模拟邮箱，预期 2 封待核对候选、1 封有关联回信
