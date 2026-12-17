@@ -367,6 +367,12 @@ class LocalTests(unittest.TestCase):
             return json.loads(proc.stdout)
 
         self.assertEqual(cli("folders")["folders"][1]["name"], "已发送")
+        digest = cli("digest", "--all-accounts", "--priority-first", "--unread", "--limit", "2")
+        self.assertEqual(digest["count"], 3)
+        self.assertEqual(digest["messages"][-1]["account"], "demo@126.com")
+        single = cli("digest", "--account", "demo@126.com")
+        self.assertEqual(single["count"], 1)
+        self.assertEqual(single["messages"][0]["subject"], "课程安排")
         combined = cli("search", "--all-accounts", "--limit", "1")
         newest, older = combined["messages"]
         self.assertEqual(newest["account"], "demo@126.com")
@@ -422,8 +428,13 @@ class LocalTests(unittest.TestCase):
 
                 self.assertEqual((await call("check_inbox"))["inbox_count"], 3)
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-                for name in ("search_accounts", "read_account"):
+                for name in ("search_accounts", "read_account", "digest_accounts"):
                     self.assertTrue(tools[name].annotations.readOnlyHint)
+                merged = await call("digest_accounts", all_accounts=True, priority_first=True, limit=2)
+                self.assertEqual(merged["priority_counts"]["high"], 2)
+                self.assertEqual(merged["messages"][-1]["account"], "demo@126.com")
+                self.assertNotIn("accounts", tools["inbox_digest"].inputSchema["properties"])
+                self.assertTrue((await session.call_tool("digest_accounts", {"all_accounts": "yes"})).isError)
                 cross = await call("search_accounts", accounts=["demo@163.com", "demo@126.com"], body="上课")
                 self.assertEqual(cross["count"], 1)
                 hit = cross["messages"][0]

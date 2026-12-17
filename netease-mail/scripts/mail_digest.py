@@ -387,6 +387,20 @@ def _priority(item: dict) -> tuple[str, str]:
     return "normal", item["category"]
 
 
+def summarize_page(items: list[dict], priority_first: bool) -> dict:
+    """Count only returned items. Stable grouping preserves the supplied order within a priority."""
+    if priority_first:
+        items.sort(key=lambda item: _PRIORITY_ORDER.index(item["priority"]))
+    priorities = Counter(item["priority"] for item in items)
+    return {
+        "count": len(items),
+        "failed": sum(not item["ok"] for item in items),
+        "category_counts": dict(sorted(Counter(item["category"] for item in items).items())),
+        "priority_counts": {key: priorities[key] for key in _PRIORITY_ORDER},
+        "messages": items,
+    }
+
+
 def build_digest(
     rows: list[dict],
     records: list[dict],
@@ -403,20 +417,11 @@ def build_digest(
     items = [summarize_message(row, by_ref.get(row["ref"])) for row in rows]
     for item in items:
         item["priority"], item["priority_reason"] = _priority(item)
-    # Sort only the fetched page. Preserve IMAP order within each group.
-    if priority_first:
-        items.sort(key=lambda item: _PRIORITY_ORDER.index(item["priority"]))
-    priorities = Counter(item["priority"] for item in items)
-    counts = dict(sorted(Counter(item["category"] for item in items).items()))
     return {
         "folder": folder,
         "unread_only": unread_only,
         "limit": limit,
-        "count": len(items),
         "scanned": scanned,
         "missing": missing,
-        "failed": sum(not item["ok"] for item in items),
-        "category_counts": counts,
-        "priority_counts": {key: priorities[key] for key in _PRIORITY_ORDER},
-        "messages": items,
+        **summarize_page(items, priority_first),
     }

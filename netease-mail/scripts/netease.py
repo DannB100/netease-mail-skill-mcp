@@ -316,16 +316,16 @@ def _received_time(row):
     return datetime.min.replace(tzinfo=UTC)
 
 
-def search_accounts(*, accounts=None, all_accounts=False, limit=5, cursor="", **filters):
+def _account_pages(operation, *, accounts, all_accounts, limit, cursor, folder="INBOX", **filters):
     """Merge independent read-only pages without changing the saved default."""
     if type(limit) is not int or not 1 <= limit <= 10:
-        raise MailError("跨账号搜索每个邮箱每页允许 1–10 封。")
+        raise MailError("跨账号查询每个邮箱每页允许 1–10 封。")
     if cursor and (all_accounts or not isinstance(accounts, list) or len(accounts) != 1):
         raise MailError("翻页时请仅指定对应的一个邮箱和原筛选条件。")
     selected = _select_accounts(accounts, all_accounts)
 
     def query(item):
-        return search(_account=_load_selected(item), limit=limit, cursor=cursor, **filters)
+        return operation(_account=_load_selected(item), limit=limit, cursor=cursor, folder=folder, **filters)
 
     reports, messages = [], []
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -341,13 +341,39 @@ def search_accounts(*, accounts=None, all_accounts=False, limit=5, cursor="", **
         "ok": succeeded,
         **({} if succeeded else {"error": "所有邮箱查询均失败，请核对各账号的错误信息。"}),
         "partial": any(
-            not report["ok"] or report.get("missing") or report.get("partial_bodies")
+            not report["ok"] or report.get("missing") or report.get("partial_bodies") or report.get("failed")
             for report in reports
-        ),
-        "folder": filters.get("folder", "INBOX"),
+        ) or any(row.get("partial_message") for row in messages),
+        "folder": folder,
         "accounts": reports,
         "messages": messages,
         "count": len(messages),
+    }
+
+
+def search_accounts(*, accounts=None, all_accounts=False, limit=5, cursor="", **filters):
+    return _account_pages(
+        search, accounts=accounts, all_accounts=all_accounts, limit=limit, cursor=cursor, **filters
+    )
+
+
+def digest_accounts(
+    *, accounts=None, all_accounts=False, unread=False, limit=5, cursor="", folder="INBOX", priority_first=False
+):
+    """Build redacted digests per account, then rank the merged page by priority and receipt time."""
+    if not isinstance(priority_first, bool) or not isinstance(unread, bool):
+        raise MailError("priority_first 和 unread 参数须为布尔值。")
+    merged = _account_pages(
+        digest, accounts=accounts, all_accounts=all_accounts, limit=limit, cursor=cursor,
+        folder=folder, unread=unread,
+    )
+    return {
+        **merged,
+        "unread_only": unread,
+        "limit": limit,
+        "scanned": sum(report.get("scanned", 0) for report in merged["accounts"]),
+        "missing": sum(report.get("missing", 0) for report in merged["accounts"]),
+        **mail_digest.summarize_page(merged["messages"], priority_first),
     }
 
 
@@ -383,7 +409,10 @@ def read_many(refs, max_chars=2000, folder="INBOX"):
         return {"folder": folder, "messages": messages, "failed": sum(not m["ok"] for m in messages)}
 
 
-def digest(unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor="", priority_first=False):
+def digest(
+    unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor="", priority_first=False,
+    *, _account=None,
+):
     if not isinstance(priority_first, bool):
         raise MailError("priority_first 参数须为布尔值。")
     if not isinstance(unread, bool):
@@ -395,7 +424,7 @@ def digest(unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor
     mailbox_name(folder)
     args = criteria(unread, "", "", False)
     show_to = folder.upper() != "INBOX"
-    with inbox(folder=folder) as (client, prefix, total):
+    with inbox(account=_account, folder=folder) as (client, prefix, total):
         page = search_page(client, prefix, total, args, "", "", limit, cursor, show_to=show_to)
         rows = page["messages"]
         refs = [row["ref"] for row in rows]
@@ -698,14 +727,6 @@ def main():
     sub.add_parser("folders", help="列出可用的文件夹").set_defaults(action=list_folders)
     s = sub.add_parser("search", help="按收件日期、发件人、主题筛选邮件头")
     s.set_defaults(action=search)
-    scope = s.add_mutually_exclusive_group()
-    scope.add_argument(
-        "--account", dest="accounts", action="append", default=argparse.SUPPRESS,
-        help="已保存的完整邮箱地址，可重复指定",
-    )
-    scope.add_argument(
-        "--all-accounts", action="store_true", default=argparse.SUPPRESS, help="查全部已保存账号，最多 5 个"
-    )
     s.add_argument("--unread", action="store_true", help="只查未读")
     s.add_argument("--flagged", action="store_true", help="只查标星邮件")
     s.add_argument("--since", default="", help="起始收件日期，含当天 YYYY-MM-DD")
@@ -728,6 +749,15 @@ def main():
     batch.add_argument("--max-chars", type=int, default=2000, help="每封最多 3000 字符")
     d = sub.add_parser("digest", help="按本地规则只读生成收件摘要、分类与候选待办")
     d.set_defaults(action=digest)
+    for command in (s, d):
+        scope = command.add_mutually_exclusive_group()
+        scope.add_argument(
+            "--account", dest="accounts", action="append", default=argparse.SUPPRESS,
+            help="已保存的完整邮箱地址，可重复指定",
+        )
+        scope.add_argument(
+            "--all-accounts", action="store_true", default=argparse.SUPPRESS, help="查全部已保存账号，最多 5 个"
+        )
     d.add_argument("--priority-first", action="store_true", help="仅在当前页按阅读优先级排序")
     d.add_argument("--unread", action="store_true", help="只汇总未读邮件")
     d.add_argument("--cursor", default="", help="原筛选条件下上一页返回的 next_cursor")
@@ -735,7 +765,7 @@ def main():
         "--limit",
         type=int,
         default=mail_digest.DEFAULT_LIMIT,
-        help=f"汇总 1–{mail_digest.MAX_LIMIT} 封，默认 {mail_digest.DEFAULT_LIMIT} 封",
+        help=f"默认 {mail_digest.DEFAULT_LIMIT} 封，默认账号最多 {mail_digest.MAX_LIMIT} 封，指定账号每个最多 10 封",
     )
     extract = sub.add_parser("read-attachment", help="提取指定附件文本，不保存文件")
     extract.set_defaults(action=read_attachment)
@@ -750,8 +780,8 @@ def main():
     for command in (s, r, batch, d, extract, download):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     params = vars(parser.parse_args())
-    if params["action"] is search and ("accounts" in params or "all_accounts" in params):
-        params["action"] = search_accounts
+    if "accounts" in params or "all_accounts" in params:
+        params["action"] = {search: search_accounts, digest: digest_accounts}[params["action"]]
     elif params["action"] is read and "account" in params:
         params["action"] = read_account
     result = run(**params)

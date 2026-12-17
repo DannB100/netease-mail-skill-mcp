@@ -3,6 +3,7 @@
 import imaplib
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -332,6 +333,80 @@ class MultiAccountSearchTests(unittest.TestCase):
         self.assertTrue(empty.get("error"))
         self.assertEqual(self.servers, [])
         self.assert_no_secrets(empty)
+
+    def test_digest_merges_by_priority_then_time_and_redacts_before_merge(self):
+        self.boxes["imap.163.com"] = {
+            9: sample("周报", "请在周五前提交。", received=date(2026, 9, 1)),
+            8: sample("旧通知", "已读", flags=b"\\Seen"),
+        }
+        self.boxes["imap.126.com"] = {
+            9: sample("登录验证码 123456", "654321", received=date(2026, 9, 3)),
+            8: sample("标星", "提醒", flags=b"\\Flagged", received=date(2026, 9, 2)),
+        }
+        params = dict(accounts=["demo@163.com", "demo@126.com"], unread=True)
+        with patch("smtplib.SMTP_SSL") as smtp, patch.object(mail, "credentials") as default:
+            by_time = mail.run(mail.digest_accounts, **params)
+            page = mail.run(mail.digest_accounts, priority_first=True, **params)
+            smtp.assert_not_called()
+            default.assert_not_called()
+        self.assertTrue(page["ok"], page)
+        self.assertFalse(page["partial"])
+        self.assertEqual(page["count"], 3)
+        self.assertEqual(page["priority_counts"], {"high": 2, "review": 1, "normal": 0, "low": 0})
+        self.assertEqual(sum(page["category_counts"].values()), 3)
+        self.assertTrue(by_time["messages"][0]["redacted"])
+        starred, task, code = page["messages"]
+        self.assertEqual(starred["subject"], "标星")
+        self.assertEqual(task["account"], "demo@163.com")
+        self.assertEqual(task["deadlines"][0]["mention"], "周五")
+        self.assertEqual(code["account"], "demo@126.com")
+        self.assertTrue(code["redacted"])
+        self.assertNotEqual(code["ref"], task["ref"])
+        for token in ("123456", "654321"):
+            self.assertNotIn(token, str((page, by_time)))
+        self.assert_no_secrets(page, by_time)
+        self.assert_readonly()
+
+    def test_digest_partial_failures_and_account_specific_cursors(self):
+        self.host_errors["imap.126.com"] = "auth"
+        self.boxes["imap.yeah.net"][7].structure = b"NIL"
+        page = mail.run(mail.digest_accounts, all_accounts=True, limit=1)
+        self.assertTrue(page["ok"], page)
+        self.assertTrue(page["partial"])
+        self.assertEqual((page["count"], page["failed"]), (2, 1))
+        self.assertEqual(page["category_counts"]["unreadable"], 1)
+        first, failed, broken = page["accounts"]
+        self.assertFalse(failed["ok"])
+        self.assertEqual(broken["failed"], 1)
+        cursor = first["next_cursor"]
+        self.assertTrue(cursor)
+        for name in (first["account"], broken["account"]):
+            tail = mail.run(mail.digest_accounts, accounts=[name], cursor=cursor, limit=1)
+            self.assertEqual(tail["ok"], name == first["account"])
+            if tail["ok"]:
+                self.assertTrue(tail["messages"][0]["ref"].endswith("-7"))
+        self.assert_no_secrets(page)
+        self.assert_readonly()
+
+    def test_digest_incomplete_and_empty_mailboxes(self):
+        self.boxes["imap.163.com"] = {1: sample("长信", "内容" * 1700)}
+        self.boxes["imap.126.com"] = {}
+        page = mail.run(mail.digest_accounts, accounts=["demo@126.com", "demo@163.com"])
+        self.assertTrue(page["partial"])
+        self.assertEqual(page["accounts"][0]["count"], 0)
+        self.assertEqual(page["messages"][0]["priority_reason"], "partial")
+        self.host_errors.update({host: TimeoutError() for host in self.boxes})
+        failed = mail.run(mail.digest_accounts, all_accounts=True)
+        self.assertFalse(failed["ok"])
+        self.assertTrue(failed["partial"])
+        self.assertEqual(failed["messages"], [])
+
+    def test_digest_never_expands_ambiguous_scope(self):
+        for kwargs in ({}, {"accounts": []}, {"all_accounts": 1}, {"all_accounts": True, "limit": 11},
+                       {"all_accounts": True, "cursor": "x"}, {"all_accounts": True, "unread": "false"},
+                       {"accounts": ["demo@163.com"], "all_accounts": True}):
+            self.assertFalse(mail.run(mail.digest_accounts, **kwargs)["ok"], kwargs)
+        self.assertEqual(self.servers, [])
 
     def test_updated_credentials_never_redirect_or_fall_back(self):
         account = self.summaries[1]

@@ -150,6 +150,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | list_folders | folders | 列出可选的文件夹名称和服务器提供的角色 |
 | search_mail | search | 按文件夹、日期、标记、地址、主题或正文关键词筛选邮件 |
 | search_accounts | search --account 或 --all-accounts | 合并多个账号的搜索结果，MCP 需开启 --enable-multi-account |
+| digest_accounts | digest --account 或 --all-accounts | 跨账号摘要与优先级统计，MCP 需开启 --enable-multi-account（开发版） |
 | read_account | read --account | 按搜索结果的来源账号读取，MCP 需开启 --enable-multi-account |
 | read_mail | read | 用 ref 读取单封正文与附件名，支持字符偏移量 offset |
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
@@ -184,9 +185,27 @@ $cli = ".\netease-mail\scripts\netease.py"
 python -X utf8 $cli search --account demo@163.com --account student@stu.shmtu.edu.cn --subject "答辩" --limit 5
 ~~~
 
-- MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。仅开放只读搜索和单封阅读，不改变默认账号或发信身份。
+- MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。跨账号工具只读，不改变默认账号或发信身份。
 - 每次最多 5 个账号，`limit` 为每账号 1–10 封。只在本轮取回的结果中按服务器收件时间排序。检查 `accounts` 各项的 `ok`、`missing`、`partial_bodies`。部分账号失败仍会保留其余结果，`partial` 为真时需说明遗漏。
 - 即使 `partial` 为假也可能还有下一页。各邮箱单独翻页，保留原筛选条件，仅指定返回 `next_cursor` 的一个账号并传 `--cursor`。跨账号结果不能直接用于其他账号的拟稿、附件或发信操作。
+
+### 跨账号摘要
+
+当前 main 分支已支持，v1.1.0 安装包尚未包含。可以问「把所有已保存邮箱各自最近 5 封未读合在一起，按优先级列出待办和截止时间，注明来源和没查到的账号。」
+
+用两个模拟邮箱试一下。下例先显示优先级和待办，再核对每个账号是否查全。
+
+~~~powershell
+$page = python -X utf8 tests\offline.py digest --all-accounts --unread --priority-first --limit 2 | ConvertFrom-Json
+$page.messages | Format-Table priority, account, subject, summary
+$page.accounts | Format-Table account, ok, count, failed, missing, next_cursor
+~~~
+
+真实邮箱使用 `netease.py digest`，可重复传 `--account 完整邮箱地址`，明确要查全部时再传 `--all-accounts`。不指定范围仍只查默认账号。MCP 在启用 `--enable-multi-account` 后新增 `digest_accounts`，传 `accounts` 列表或 `all_accounts=true`。
+
+- 一次最多 5 个账号，每账号默认 5 封，最多 10 封。合并本轮结果后按收件时间倒序排列。`--priority-first` 或 `priority_first=true` 先分组，组内保持时间顺序。
+- 摘要会读取正文片段。已识别的验证码会隐藏。仅在明确要求汇总时使用，单查邮件头请用搜索。
+- `partial=true` 表示有账号或邮件读取失败、缺失或正文截断。检查各账号的 `ok` 和错误信息，`failed` 仅统计单封读取失败。翻页与跨账号搜索相同，只对一个邮箱使用它自己的 `next_cursor`。
 
 ## 正文搜索和收件附件
 

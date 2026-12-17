@@ -105,7 +105,7 @@ Other stdio clients can use the same absolute Python executable and script path.
 | Access | MCP tools | Configuration |
 | --- | --- | --- |
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
-| Cross-account search and reading | search_accounts, read_account | `--enable-multi-account` |
+| Cross-account search and reading | search_accounts, read_account, digest_accounts (main only) | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
 | Extract text | read_attachment | `--enable-attachments` |
 | Save a selected attachment | download_attachment | Also set `--download-dir` to an existing, dedicated local NTFS directory |
@@ -141,6 +141,10 @@ For MCP, restart with `--enable-multi-account`. Pass either an address list in `
 Search up to five accounts, with 1–10 results per account. Only the retrieved pages are sorted together by server receipt time. Check `partial` and each account's status for gaps. Even if every account succeeded, check each `next_cursor` and continue one account at a time using the same filters.
 
 ### Inbox digest
+
+**Cross-account digests** are available on main after v1.1.0. Try `python -X utf8 tests\offline.py digest --all-accounts --unread --priority-first --limit 2`. Use repeated `--account ADDRESS` options to restrict the scope. The opt-in MCP tool `digest_accounts` takes either an `accounts` list or `all_accounts=true`. The existing `inbox_digest` stays limited to the default account.
+
+Each account contributes up to 10 messages (default 5) from up to five mailboxes. The digest reads body excerpts and masks recognized verification codes. The merged page is ordered by receipt time within each priority group. Inspect `partial` for missing, truncated or failed reads, check each account's `ok` and continue with its own `next_cursor` one account at a time.
 
 Try `python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first`. The CLI flag or MCP `priority_first=true` sorts only the current page, preserving order within groups. The default order stays unchanged. See `priority_counts` for page totals and `priority_reason` for each suggestion.
 

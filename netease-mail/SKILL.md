@@ -20,6 +20,7 @@ python -X utf8 ".\scripts\netease.py" read "<ref>" --offset 2000
 - 默认仅查默认账号的 INBOX。用户指定其他文件夹时，先用 folders 确认 name，搜索和读取都传同一 folder。不要因收件箱无结果就扩大查找范围。
 - 仅在用户明确指定账号范围时使用 search_accounts（CLI search 每个邮箱传一次 --account 完整地址），只有明确要求所有已保存账号时才用 all_accounts=true（--all-accounts）。MCP 需开启 --enable-multi-account，不绕过客户端权限限制。每次最多 5 个账号，每账号 limit 1–10 封。检查 partial、各账号 ok 和 next_cursor。续查只传一个来源账号及原条件，说明本次合并范围。
 - 跨账号命中须标注来源。用 read_account 或 CLI read REF --account ADDRESS 在原 folder 读取对应 account 的 ref。不得用默认账号代读、切换默认账号或自动转到拟稿和发送操作。
+- 用户明确要求跨邮箱汇总时，用 digest_accounts 或 CLI digest 配合上述账号范围参数。仅查邮件头时不要使用摘要。每账号默认 5 封，最多 10 封。priority_first 仅对本轮合并结果分组。分别报告账号错误、缺失和正文截断，按账号独立续页。若客户端未开放跨账号摘要，说明限制，不自行扩大读取范围。
 - 先取邮件头。unread、flagged 为未读、标星筛选。sender、recipient（收件或抄送）、subject 为子串，多个条件须同时满足。仅查收件人或仅查抄送人时，分别核对结果的 to 或 cc。按服务器收件日筛选，含 since、不含 before。received_at 是服务器记录的时间，date 为发件人填写的时间。
 - 用户要求查正文时使用 search_mail 的 body 或 CLI search --body。先用发件人、时间等条件缩小范围。每页最多检查 20 封候选正文，每部分取前 512 KiB 传输数据。snippet 为命中片段，不包含附件文本。检查 body_scanned、partial_bodies、missing，出现截断或缺失时不得断言没有其他匹配。
 - 结果按 UID 降序排列。每页最多筛查 200 封邮件头、返回 1–50 封。只要 next_cursor 非空，即使本页没有命中，仍可用原条件加 --cursor 续查。missing 表示没读到的邮件头数。未查完时说明范围。
