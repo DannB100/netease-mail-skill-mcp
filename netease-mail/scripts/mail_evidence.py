@@ -76,6 +76,35 @@ def _is_delivery_status_report(raw_content_type: str | None) -> tuple[bool, bool
     return True, report_types == ["delivery-status"]
 
 
+def parse_headers(raw: bytes):
+    """Reject malformed, truncated or non-header input before interpreting IDs."""
+    if not isinstance(raw, bytes) or not raw or len(raw) >= MAX_HEADER_BYTES:
+        return None
+    if b"\x00" in raw or not raw.endswith(b"\n") or b"\r" in raw.replace(b"\r\n", b""):
+        return None
+    msg = BytesHeaderParser(policy=policy.compat32).parsebytes(raw)
+    return None if msg.get_payload() or msg.defects else msg
+
+
+def original_id(msg):
+    ok, value = _single_header(msg, "Message-ID")
+    candidate = value.strip(" \t") if ok and value else ""
+    return candidate if MESSAGE_ID.fullmatch(candidate) else None
+
+
+def reply_links(msg):
+    """Return direct parents and thread references separately, or None for ambiguous headers."""
+    ok_mid, _ = _single_header(msg, "Message-ID")
+    ok_irt, irt = _single_header(msg, "In-Reply-To")
+    ok_ref, refs = _single_header(msg, "References")
+    if not (ok_mid and ok_irt and ok_ref):
+        return None
+    direct, thread = _parse_id_list(irt), _parse_id_list(refs)
+    if direct is None or thread is None:
+        return None
+    return direct, thread
+
+
 def classify(raw: bytes, message_id: str, role: str) -> str | None:
     """Classify header-only evidence for an original bracketed Message-ID.
 
@@ -95,37 +124,15 @@ def classify(raw: bytes, message_id: str, role: str) -> str | None:
         or not MESSAGE_ID.fullmatch(message_id)
     ):
         return None
-    if not raw or len(raw) >= MAX_HEADER_BYTES or b"\x00" in raw or not raw.endswith(b"\n"):
+    msg = parse_headers(raw)
+    if msg is None:
         return None
-    if b"\r" in raw.replace(b"\r\n", b""):
-        return None
-
-    msg = BytesHeaderParser(policy=policy.compat32).parsebytes(raw)
-    if msg.get_payload() or msg.defects:
-        return None
-
-    ok_mid, mid_val = _single_header(msg, "Message-ID")
-    if not ok_mid:
-        return None
-
     if role == "sent":
-        if mid_val is None:
-            return None
-        candidate = mid_val.strip(" \t")
-        if not MESSAGE_ID.fullmatch(candidate):
-            return None
-        return "sent_copy" if candidate == message_id else None
-
-    ok_irt, irt_val = _single_header(msg, "In-Reply-To")
-    ok_ref, ref_val = _single_header(msg, "References")
-    if not (ok_irt and ok_ref):
+        return "sent_copy" if original_id(msg) == message_id else None
+    links = reply_links(msg)
+    if links is None:
         return None
-
-    irt_ids = _parse_id_list(irt_val)
-    ref_ids = _parse_id_list(ref_val)
-    if irt_ids is None or ref_ids is None:
-        return None
-
+    irt_ids, ref_ids = links
     if message_id not in irt_ids and message_id not in ref_ids:
         return None
 

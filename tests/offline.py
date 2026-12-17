@@ -35,18 +35,27 @@ def main():
         .replace(b'"application" "pdf"', b'"application" "octet-stream"')
     )
     notice.sections[b"2"] = content
+    sent = sample_box()
+    for uid, message in sent.items():
+        message.header = (
+            f"Message-ID: <demo-{uid}@example.org>\r\nTo: test@example.org\r\n".encode()
+            + message.header.replace(b"test@example.org", b"demo@163.com")
+        )
+
     def connect(host, *args, **kwargs):
         if host == "imap.126.com":
             return Server({9: sample("课程安排", "周五下午上课。", received=date(2026, 9, 3))})
-        return Server(box)
+        return Server(box, sent_box=sent)
 
     with (
         patch.dict(os.environ, NETEASE_MAIL_READ_ONLY="1"),
+        patch.object(mail, "date", wraps=date) as clock,
         patch.object(mail, "credentials", return_value=("demo@163.com", "test-only")),
         patch.object(demo, "list_accounts", return_value=summaries),
         patch.object(demo, "get_account", side_effect=lambda key, target: accounts[key]),
         patch.object(mail.imaplib, "IMAP4_SSL", side_effect=connect),
     ):
+        clock.today.return_value = date(2026, 9, 2)
         if sys.argv[1:] == ["mcp"]:
             import mail_server
 

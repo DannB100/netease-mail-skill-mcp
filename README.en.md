@@ -4,7 +4,7 @@
 
 Search your inbox, generate on-demand local read-only inbox digests, read threads, extract text from selected attachments and reply from Windows. This independent project provides a Codex Skill, a Python CLI and a local stdio MCP server. NetEase and the schools mentioned here are unaffiliated with the project.
 
-The MCP server starts with eight read-only tools. Cross-account access, draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
+The MCP server starts with read-only tools. Cross-account access, draft storage, attachment access and SMTP are separate opt-ins. Sending requires a local Windows confirmation for each message.
 
 **v1.1.0** adds [cross-account search](#cross-account-search), [reading priorities](#inbox-digest) and [three reply styles](#reply-drafts). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
@@ -105,6 +105,7 @@ Other stdio clients can use the same absolute Python executable and script path.
 | Access | MCP tools | Configuration |
 | --- | --- | --- |
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
+| Pending replies | pending_replies (main only) | Default, read-only |
 | Cross-account search and reading | search_accounts, read_account, digest_accounts (main only) | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
 | Extract text | read_attachment | `--enable-attachments` |
@@ -167,6 +168,12 @@ Run `digest` or call `inbox_digest` for the latest 5 messages by default, up to 
 SMTP acceptance returns `accepted: true` with `delivery: unverified`. Keep the original bracketed Message-ID. Use `delivery-check "<message-id>"` or MCP `delivery_check` with the same account. Try the offline example with `python tests/offline.py delivery-check "<demo-9@example.org>"`.
 
 Only selected headers from the latest 30 messages per folder are checked (1–100 via `--limit`). Look for `sent_copy` in Sent, and `related` or `possible_dsn` in Inbox and Junk. Confirm the sender and status separately. Check `partial`, folder errors, missing headers and older messages outside the scan. Reports referencing the original only in the body can be missed. Verify receipt at the destination before considering a retry.
+
+## Checking for pending replies
+
+Available on main after v1.1.0. Try `python -X utf8 tests\offline.py pending-replies --days 7` or use MCP `pending_replies`. The default account's Sent and INBOX scans use headers only. The window covers 1–90 calendar days including today (default 7), within the latest 1–200 messages per folder (default 100). Filter To or Cc with `--recipient`. Use a full address for group mail.
+
+Treat `candidate` as no match in this scan. A `related` message directly references the original ID, matches the target address and passes the server timestamp check. Indirect references, detected automated mail and ambiguous recipients require `review`. Check `partial` and both folder reports. Missing sent copies, other folders or replies without references can leave gaps. No reminders are sent or scheduled.
 
 ## Reply drafts
 

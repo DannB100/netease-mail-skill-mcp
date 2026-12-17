@@ -61,8 +61,10 @@ def parse_date(value):
 class Server(imaplib.IMAP4):
     """The client under test consumes genuine imaplib tuples and literals."""
 
-    def __init__(self, box=None, epoch=123):
+    def __init__(self, box=None, epoch=123, sent_box=None):
         self.box = sample_box() if box is None else box
+        self.inbox = self.box
+        self.sent_box = self.box if sent_box is None else sent_box
         self.epoch = epoch
         self.commands = []
         self.requests = []
@@ -114,7 +116,7 @@ class Server(imaplib.IMAP4):
                     b'FLAGS (%s) RFC822.SIZE %d INTERNALDATE "%s" ' % (msg.flags, msg.size, dt.encode())
                 )
                 header, marker = msg.header, HEADER
-                if b"TO CC" in command:
+                if b"TO CC" in command and self.sent_box is self.inbox:
                     marker = HEADER.replace(b"SUBJECT)", b"SUBJECT TO CC)")
                     header = (
                         b"To: Alex <alex@example.org>\r\nCc: "
@@ -152,6 +154,7 @@ class Server(imaplib.IMAP4):
             )
         if command.startswith(b"EXAMINE "):
             assert command == b"EXAMINE INBOX" or command == b'EXAMINE "' + SENT + b'"'
+            self.box = self.inbox if command == b"EXAMINE INBOX" else self.sent_box
             self.ordered = sorted(self.box)
             self.positions = {uid: pos for pos, uid in enumerate(self.ordered, 1)}
             return b"* %d EXISTS\r\n* OK [UIDVALIDITY %d] valid\r\n" % (len(self.box), self.epoch)

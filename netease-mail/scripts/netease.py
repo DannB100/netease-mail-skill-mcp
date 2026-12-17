@@ -9,13 +9,14 @@ import ssl
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from email import policy
 from email.parser import BytesHeaderParser
 
 import mail_accounts
 import mail_digest
 import mail_evidence
+import mail_followup
 import mail_incoming
 import mail_providers
 import mail_reply
@@ -31,6 +32,7 @@ from mail_reader import (
     MailError,
     checked,
     criteria,
+    date_arg,
     fetch,
     parse_ref,
     read_messages,
@@ -176,6 +178,48 @@ def _scan_delivery(client, address, account, folder, role, message_id, limit):
     }
 
 
+def _sent_folders(folders):
+    tagged = [f["name"] for f in folders if "sent" in f["roles"]]
+    return tagged or [
+        f["name"] for f in folders
+        if not f["roles"] and f["name"].casefold() in ("已发送", "已发送邮件", "sent", "sent items")
+    ]
+
+
+def pending_replies(days=7, recipient="", limit=100):
+    """Check recent Sent copies against INBOX without reading bodies or sending reminders."""
+    if type(days) is not int or not 1 <= days <= 90:
+        raise MailError("请选择最近 1–90 天。")
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise MailError("每个文件夹允许检查 1–200 封邮件。")
+    if not isinstance(recipient, str) or len(recipient) > 256 or (recipient and not recipient.strip()):
+        raise MailError("请指定有效的收件人名称或邮箱关键词。")
+    since = (date.today() - timedelta(days=days - 1)).isoformat()
+    needle = recipient.strip().casefold()
+    account = credentials()
+    with connection(account) as (client, address):
+        sent_names = _sent_folders(_folders(client))
+        if len(sent_names) != 1 or sent_names[0].upper() == "INBOX":
+            raise MailError("无法唯一确定已发送文件夹，未进行待回复判断。")
+        reports = []
+        for role, name in (("sent", sent_names[0]), ("inbox", "INBOX")):
+            _, prefix, total = _selected(client, address, account, mailbox_name(name))
+            rows, stats = mail_followup.scan(client, prefix, total, role, date_arg(since), limit, needle)
+            reports.append({"role": role, "folder": name, **stats})
+            if role == "sent":
+                sent = rows
+            else:
+                incoming = rows
+    items = mail_followup.correlate(sent, incoming, address, bool(needle))
+    return {
+        "since": since, "limit": limit, "folders": reports,
+        "partial": any(r["missing"] or r["older_unchecked"] for r in reports),
+        "counts": {key: sum(row["status"] == key for row in items) for key in ("candidate", "review", "related")},
+        "messages": items,
+        "notice": "仅按已发送和收件箱内已检查的邮件头判断。未找到关联记录不能证明对方未回复。",
+    }
+
+
 def delivery_check(message_id, limit=30):
     """Report sender-side evidence only. Never infer receipt or retry a submission."""
     if not isinstance(message_id, str) or not MESSAGE_ID.fullmatch(message_id):
@@ -187,12 +231,14 @@ def delivery_check(message_id, limit=30):
         folders = _folders(client)
         reports = []
         for role, aliases in (
-            ("sent", ("已发送", "已发送邮件", "sent", "sent items")),
+            ("sent", ()),
             ("inbox", ("inbox",)),
             ("junk", ("垃圾邮件", "垃圾箱", "spam", "junk")),
         ):
             candidates = [f["name"] for f in folders if role in f["roles"]]
-            if role == "inbox":
+            if role == "sent":
+                candidates = _sent_folders(folders)
+            elif role == "inbox":
                 candidates = ["INBOX"]
             elif not candidates:
                 candidates = [
@@ -707,6 +753,11 @@ def main():
     parser = argparse.ArgumentParser(description="网易邮箱收信、预览与确认发信")
     sub = parser.add_subparsers(required=True)
     sub.add_parser("check", help="验证连接并获取收件箱总数").set_defaults(action=check)
+    pending = sub.add_parser("pending-replies", help="只读核对近期已发送邮件可能缺少的回信")
+    pending.set_defaults(action=pending_replies)
+    pending.add_argument("--days", type=int, default=7, help="最近 1–90 天，含今天，默认 7 天")
+    pending.add_argument("--recipient", default="", help="收件人或抄送人的名称或邮箱子串")
+    pending.add_argument("--limit", type=int, default=100, help="每个文件夹最多检查 1–200 封，默认 100")
     trace = sub.add_parser("delivery-check", help="只读核对已发送副本和关联记录，不能证明送达")
     trace.add_argument("message_id", help="含尖括号的 Message-ID")
     trace.add_argument("--limit", type=int, default=30)

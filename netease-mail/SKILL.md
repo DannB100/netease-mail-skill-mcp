@@ -40,6 +40,11 @@ python -X utf8 ".\scripts\netease.py" read "<ref>" --offset 2000
 - 仅用户明确要求保存时调用 download_attachment，额外支持 JPEG、PNG。报告 saved_as 和原名，勿自动打开、执行或转发。MCP 需 --enable-attachments，保存还需 --download-dir。不得绕过只读模式或客户端权限。
 - CLI 示例为 `read-attachment "<ref>" 1 --max-chars 3000` 或 `download-attachment "<ref>" 1 --directory "<已有专用目录绝对路径>"`。非收件箱时追加 --folder。
 
+## 待回复核对
+
+- 用户询问发出的邮件是否收到回信时，可用默认账号的 pending_replies 或 CLI pending-replies --days 7。按需传 --recipient 完整收件人地址或名称。仅查已发送和收件箱的邮件头，每个文件夹默认检查最近 100 封的范围，最多 200 封。不要为此自动查正文、定时检查或发送催信。
+- 将 candidate 表述为本轮未找到关联回信，review 单列核实，related 仅表示找到关联证据。说明日期范围、partial、missing 和 older_unchecked，避免断言未回复或已送达。如需按用户要求查看原文，ref 属于返回的已发送文件夹，inbox_ref 属于 INBOX。
+
 ## 拟回复与保存草稿
 
 - 风格用 MCP style 或 CLI --style 指定，正式 formal、简洁 concise、礼貌 polite（默认）。旧版没有此参数时使用默认模板再润色。把 review_notes 单独展示给用户，尤其是无需回复、多个期限或日程变化。提醒不得写进正文。不要把候选时间解释成用户的承诺。

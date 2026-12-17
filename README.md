@@ -157,6 +157,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
 | draft_reply | draft-reply | 根据原信拟回复，可编辑，不保存、不发送 |
 | delivery_check | delivery-check | 按完整 Message-ID 只读核对已发送副本和关联记录 |
+| pending_replies | pending-replies | 核对近期已发送邮件可能缺少的回信（开发版） |
 | save_draft | save-draft | 新增单收件人纯文本草稿，MCP 需开启 --enable-drafts |
 | check_smtp | check-smtp | 验证当前账号 SMTP 登录，不发信 |
 | preview_mail | preview | 预览邮件与附件摘要（文件名、大小、SHA-256），获取一次性标识 |
@@ -326,6 +327,28 @@ python -X utf8 tests\offline.py digest --unread --limit 3 --priority-first
 | 低优先级 `low` | 未标星且正文完整的推广邮件 |
 
 规则不计算剩余时间，也不验证发件人身份。示例中的周报因同时有待办和截止时间而排在高优先级组。请核对原文，确认时间是否对应这项待办。
+
+### 哪些发出的邮件可能还没收到回复
+
+当前 main 分支支持，v1.1.0 安装包尚未包含。可以问「过去 7 天发给李老师的邮件，哪些还没找到回信？把不确定的单独列出来。」只按需检查默认账号的已发送和收件箱，不下载正文或附件，不设置提醒，也不自动催信。
+
+~~~powershell
+# 模拟邮箱，预期 2 封待核对候选、1 封有关联回信
+python -X utf8 tests\offline.py pending-replies --days 7
+
+# 真实邮箱，请将示例地址换成要核对的收件人
+python -X utf8 .\netease-mail\scripts\netease.py pending-replies --recipient alex@example.org --days 7 --limit 100
+~~~
+
+MCP 使用 `pending_replies`。默认最近 7 个自然日，含本机今天，可选 1–90 天。每个文件夹只检查最新 100 封范围内符合日期的邮件，`limit` 可设为 1–200。`recipient` 在收件人和抄送人的姓名或地址中匹配子串。群发时建议指定完整地址，未指定时多人邮件列为需核实。
+
+| 状态 | 含义 |
+| --- | --- |
+| `candidate` | 在本次扫描范围内没有找到引用原信编号的邮件，不能据此断言对方未回复 |
+| `related` | 有直接引用原信编号的回信，发件人匹配目标地址，入箱时间不早于已发送副本。仍需核对实际内容 |
+| `review` | 仅有间接引用、自动回复或退信等弱证据，或原信编号、收件人不明确 |
+
+留意 `partial`、`folders[].missing` 和 `older_unchecked`。时间按服务器入箱记录 `stored_at` 判断。其他文件夹、另起主题的回信、客户端未保存的发件副本都可能漏掉。查看原信时使用已发送文件夹的名称和 `ref`，查看关联信时使用 INBOX 和 `inbox_ref`。
 
 ### 如何核对投递
 

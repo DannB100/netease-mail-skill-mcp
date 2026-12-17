@@ -32,6 +32,7 @@ TEST_FILES = (
     "test_content.py",
     "test_digest.py",
     "test_evidence.py",
+    "test_followup.py",
     "test_incoming.py",
     "test_install.py",
     "test_mail.py",

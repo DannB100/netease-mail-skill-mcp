@@ -401,6 +401,8 @@ class LocalTests(unittest.TestCase):
         self.assertFalse(draft["saved"] or draft["sent"])
         self.assertTrue(draft["threaded"])
         report = cli("delivery-check", "<demo-9@example.org>")
+        pending = cli("pending-replies", "--days", "7", "--recipient", "test@example.org")
+        self.assertEqual(pending["counts"], {"related": 1, "review": 0, "candidate": 2})
         self.assertEqual(report["delivery"], "unverified")
         self.assertEqual(report["folders"][0]["matches"][0]["kind"], "sent_copy")
         self.assertEqual(report["folders"][1]["matches"][0]["kind"], "related")
@@ -455,6 +457,9 @@ class LocalTests(unittest.TestCase):
                 self.assertEqual(rest["body"], "\n明天确认")
                 hits = await call("search_mail", body="明天确认", limit=1)
                 trace = await call("delivery_check", message_id="<demo-9@example.org>", limit=1)
+                pending = await call("pending_replies", days=7)
+                self.assertEqual(pending["counts"]["candidate"], 2)
+                self.assertTrue((await session.call_tool("pending_replies", {"days": True})).isError)
                 self.assertTrue(trace["folders"][0]["older_unchecked"])
                 self.assertEqual(trace["folders"][1]["matches"], [])
                 draft = await call("draft_reply", ref=hits["messages"][0]["ref"])
@@ -522,6 +527,7 @@ class LocalTests(unittest.TestCase):
                         "inbox_digest",
                         "draft_reply",
                         "delivery_check",
+                        "pending_replies",
                     },
                 )
                 self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
