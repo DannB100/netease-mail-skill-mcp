@@ -557,6 +557,24 @@ def download_attachment(ref, index, directory, folder="INBOX"):
     return {"folder": folder, **mail_incoming.save(part, root)}
 
 
+def list_attachments(refs, folder="INBOX"):
+    mail_incoming.validate_batch(refs)
+    for ref in refs:
+        parse_ref(ref)
+    with inbox(folder=folder) as (client, prefix, _):
+        return {"folder": folder, **mail_incoming.inventory(client, prefix, refs)}
+
+
+def download_attachments(selections, directory, folder="INBOX"):
+    if mail_sender.read_only():
+        raise MailError("当前为全局只读模式，禁止写入附件。")
+    items = mail_incoming.parse_selections(selections)
+    root = mail_incoming.attachment_root(directory)
+    with inbox(folder=folder) as (client, prefix, _):
+        parts = mail_incoming.receive_batch(client, prefix, items)
+    return {"folder": folder, **mail_incoming.save_batch(parts, root)}
+
+
 def check_smtp():
     mail_sender.require_sending()
     return mail_sender.submit(credentials())
@@ -867,7 +885,14 @@ def main():
     for command in (extract, download):
         command.add_argument("ref")
         command.add_argument("index", type=int, help="read 返回的附件编号，从 1 开始")
-    for command in (s, r, batch, d, extract, download):
+    inventory = sub.add_parser("list-attachments", help="只列出 1–10 封邮件的附件信息")
+    inventory.set_defaults(action=list_attachments)
+    inventory.add_argument("refs", nargs="+")
+    collect = sub.add_parser("download-attachments", help="按邮件分目录保存选中的附件")
+    collect.set_defaults(action=download_attachments)
+    collect.add_argument("selections", nargs="+", help="清单返回的 1–10 个 selection")
+    collect.add_argument("--directory", required=True, help="已有专用目录的绝对路径")
+    for command in (s, r, batch, d, extract, download, inventory, collect):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     params = vars(parser.parse_args())
     if "accounts" in params or "all_accounts" in params:

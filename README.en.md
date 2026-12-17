@@ -8,6 +8,8 @@ The MCP server starts with read-only tools. Cross-account access, draft storage,
 
 **v1.2.0** adds [cross-account digests](#inbox-digest), [pending reply checks](#checking-for-pending-replies) and a [conversation timeline](#conversation-timeline). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
+**v1.3 preview** · The [attachment organizer](#organize-incoming-attachments) and read-only MCP configuration generator are available in the [main source ZIP](https://github.com/DannB100/netease-mail-skill-mcp/archive/refs/heads/main.zip). The v1.2.0 ZIP predates these features.
+
 ## Try a simulated inbox
 
 ![Illustrated offline digest with one task from three messages. The weekly report is due next Friday at 5 PM.](docs/digest.gif)
@@ -102,6 +104,16 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 
 Other stdio clients can use the same absolute Python executable and script path. Append the desired options to the script arguments and restart the client.
 
+In the preview, choose the JSON key your client expects. Each command prints one read-only configuration with absolute paths and `NETEASE_MAIL_READ_ONLY=1`. The second example also enables attachment listing and text extraction.
+
+~~~powershell
+$server = ".\netease-mail\scripts\mail_server.py"
+.\.venv\Scripts\python.exe $server --print-config mcpServers
+.\.venv\Scripts\python.exe $server --print-config servers --enable-attachments
+~~~
+
+Merge the `netease-mail` entry into the corresponding object and restart the client. The generator leaves client files untouched and does not access credentials. Local paths can contain your username.
+
 | Access | MCP tools | Configuration |
 | --- | --- | --- |
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
@@ -109,8 +121,8 @@ Other stdio clients can use the same absolute Python executable and script path.
 | Conversation timeline | mail_thread | Default, read-only |
 | Cross-account search and reading | search_accounts, read_account, digest_accounts | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
-| Extract text | read_attachment | `--enable-attachments` |
-| Save a selected attachment | download_attachment | Also set `--download-dir` to an existing, dedicated local NTFS directory |
+| List attachments and extract text | list_attachments, read_attachment | `--enable-attachments` |
+| Save selected attachments | download_attachment, download_attachments | Also set `--download-dir` to an existing, dedicated local NTFS directory |
 | Send and reply | check_smtp, preview_mail, send_mail | `--enable-send` |
 | Attach files to outgoing mail | preview_mail, send_mail | Also set `--attachment-dir` to a separate existing directory |
 
@@ -133,6 +145,19 @@ Replace the reference with a search result and the number with its one-based att
 
 - Search examines up to 200 headers per page. Body search checks up to 20 matching messages per page and the first 512 KiB of each selected encoded text part. It ignores case and collapses whitespace. It excludes attachments. Check `missing`, `partial_bodies` and `next_cursor` even on empty pages. Continue with unchanged filters and the returned cursor.
 - Read a single message with `read` or up to ten with `read-many`. Use `next_offset` to continue. A true `partial_message` indicates a source section was cut short.
+
+### Organize incoming attachments
+
+Run `.\.venv\Scripts\python.exe -X utf8 tests\offline.py organizer` for a read-only demo. For your default inbox, double-click **整理收件附件.cmd**. Filter by subject, sender or unread status and click **查询清单**. Each page checks headers and MIME structure for up to ten matching messages, listing up to 50 named parts per message. Listing preserves unread status and skips content.
+
+Click rows or press Space to select up to ten parts totaling at most 25 MiB encoded. Click **选目录并预览…**, choose a dedicated local NTFS directory and check the originals and `mail-<ref>` subfolders. Click **确认保存** to save. The report maps original names to randomized paths. Only failed items remain selected. Repeating a successful download after refreshing creates another copy.
+
+~~~powershell
+& $py -X utf8 $cli list-attachments "<ref1>" "<ref2>"
+& $py -X utf8 $cli download-attachments "<selection1>" "<selection2>" --directory "D:\MailDownloads"
+~~~
+
+Keep the original folder and default account. Review `errors` and each attachment's `error`. Pass only selected `selection` values to `download_attachments` as `selections`. Refresh the listing if metadata changes. Partial failures return a nonzero CLI exit code. Check each entry in `results` for `ok`, `saved_as` or `error` before retrying failed items.
 
 ### Cross-account search
 

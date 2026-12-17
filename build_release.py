@@ -24,6 +24,7 @@ ROOT_FILES = (
     "requirements-skill.txt",
     "安装或更新技能.cmd",
     "配置网易邮箱.cmd",
+    "整理收件附件.cmd",
 )
 TEST_FILES = (
     "fake_imap.py",

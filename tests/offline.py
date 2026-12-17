@@ -60,7 +60,11 @@ def main():
         patch.object(mail.imaplib, "IMAP4_SSL", side_effect=connect),
     ):
         clock.today.return_value = date(2026, 9, 2)
-        if sys.argv[1:] == ["mcp"]:
+        if sys.argv[1:] == ["organizer"]:
+            import attachment_manager
+
+            attachment_manager.main()
+        elif sys.argv[1:] == ["mcp"]:
             import mail_server
 
             mail_server.enable_incoming()

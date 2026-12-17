@@ -391,6 +391,9 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(tail["body"], "\n明天确认")
         self.assertFalse(cli("read", refs[0], expected=1)["ok"])
         ref = cli("search", "--body", "项目交付", "--limit", "1")["messages"][0]["ref"]
+        choice = cli("list-attachments", ref)["attachments"][0]["selection"]
+        denied = cli("download-attachments", choice, "--directory", str(SCRIPTS), expected=1)
+        self.assertIn("只读", denied["error"])
         draft = cli("draft-reply", ref)
         weekly = cli("search", "--subject", "周报")["messages"][0]["ref"]
         timeline = cli("thread", weekly)
@@ -484,6 +487,9 @@ class LocalTests(unittest.TestCase):
                 self.assertTrue(invalid.isError)
                 self.assertFalse(draft["saved"] or draft["sent"])
                 self.assertIn("明天确认", hits["messages"][0]["snippet"])
+                self.assertNotIn("download_attachments", tools)
+                listing = await call("list_attachments", refs=[hits["messages"][0]["ref"]])
+                self.assertEqual(listing["attachments"][0]["name"], "提交说明.txt")
                 text = await call("read_attachment", ref=hits["messages"][0]["ref"], index=1)
                 self.assertIn("模拟附件", text["text"])
 

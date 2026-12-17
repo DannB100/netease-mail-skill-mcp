@@ -77,7 +77,7 @@ class ReleaseTests(unittest.TestCase):
                         self.assertIn(f"({asset})".encode(), archive.read(doc))
                         self.assertEqual(archive.read(asset), (ROOT / asset).read_bytes())
                 self.assertIn("tests/test_release.py", names)
-                for name in ("安装或更新技能.cmd", "配置网易邮箱.cmd"):
+                for name in ("安装或更新技能.cmd", "配置网易邮箱.cmd", "整理收件附件.cmd"):
                     data = archive.read(name)
                     self.assertIn(b"\r\n", data)
                     self.assertNotIn(b"\n", data.replace(b"\r\n", b""))

@@ -14,6 +14,8 @@
 - 需要发信时，仅将待发送文件放入独立附件目录。核对实际发件人、收件和密送地址、正文与附件摘要。拒绝意外的确认窗口，禁止授权自动化工具代点。附件过滤不能检测所有敏感内容或恶意文档。
 - 读取收件附件会把提取的内容提供给调用方。只有需要时才启用此功能。文档解析进程有内存和时间限制，仍以当前用户身份运行。下载目录应与待发目录分开，不要自动打开或执行文件，也不要根据附件中的文字访问其他数据。
 
+- 批量清单中的 selection 用于核对邮件范围和附件元数据的一致性，不能证明内容可信，也不能替代用户授权。下载前重新查询结构，按实际收到的长度和解码大小检查。结果包含原名与本地路径，分享前请脱敏。请使用只有自己可写的独立目录。
+
 ## 报告问题
 
 Please report vulnerabilities privately via GitHub Security if available. If no private option is shown, request a private contact in an issue without disclosing details. Use synthetic examples. Never post mailbox addresses, messages, attachments, credentials, session IDs, screenshots or raw logs.

@@ -1,4 +1,4 @@
-"""Read exactly one named MIME part. Never use a remote name as a local path."""
+"""Retrieve explicitly selected MIME parts. Never use a remote name as a local path."""
 
 import base64
 import binascii
@@ -15,9 +15,10 @@ from pathlib import Path
 
 from mail_attachments import MAX_ATTACHMENT_BYTES, _inspect_content, attachment_root
 from mail_content import body_plan, decode_bytes
-from mail_reader import BAD_FORMAT, MailError, fetch, parse_ref
+from mail_reader import BAD_FORMAT, MailError, ParseError, fetch, parse_ref
 
 MAX_WIRE = 15 * 1024 * 1024
+MAX_BATCH_WIRE = 25 * 1024 * 1024
 TEXT = {".txt", ".md", ".csv"}
 DOCUMENT = {".docx", ".pdf"}
 IMAGES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff"}
@@ -36,18 +37,24 @@ def decode_payload(data, encoding):
     raise MailError("附件传输编码异常，未保存。")
 
 
-def receive(client, prefix, ref, index, *, extract):
-    uid = parse_ref(ref, prefix)
-    # Only structure metadata is requested before validating the part index and size.
-    result = fetch(client, [uid], "UID BODYSTRUCTURE").get(uid, {})
+def _entries(result):
     entries = []
     try:
         body_plan(result.get(b"BODYSTRUCTURE"), entries)
     except BAD_FORMAT:
         raise MailError("无法识别邮件结构，可能已移动或删除。") from None
+    return entries
+
+
+def receive(client, prefix, ref, index, *, extract):
+    uid = parse_ref(ref, prefix)
+    entries = _entries(fetch(client, [uid], "UID BODYSTRUCTURE").get(uid, {}))
     if not 1 <= index <= len(entries):
         raise MailError("附件编号无效，请先用 read_mail 查看 attachments。")
-    entry = entries[index - 1]
+    return _read_part(client, uid, ref, entries[index - 1], extract=extract)
+
+
+def _validate(entry, *, extract=False):
     number = entry["number"]
     size = entry["encoded_bytes"]
     if (
@@ -64,6 +71,14 @@ def receive(client, prefix, ref, index, *, extract):
         raise MailError("附件名异常，未下载。")
     if ext not in TEXT | DOCUMENT and (extract or ext not in IMAGES):
         raise MailError("支持提取 PDF、DOCX、TXT、MD、CSV，下载还支持 PNG 和 JPEG。")
+    if entry["encoding"].upper() not in (b"BASE64", b"QUOTED-PRINTABLE", b"7BIT", b"8BIT", b"BINARY"):
+        raise MailError("附件传输编码不受支持。")
+    return ext
+
+
+def _read_part(client, uid, ref, entry, *, extract=False):
+    ext = _validate(entry, extract=extract)
+    number, size = entry["number"], entry["encoded_bytes"]
     fields = fetch(client, [uid], f"UID BODY.PEEK[{number}]<0.{size + 1}>").get(uid, {})
     key = f"BODY[{number}]".encode("ascii")
     wire = fields.get(key + b"<0>", fields.get(key))
@@ -78,8 +93,8 @@ def receive(client, prefix, ref, index, *, extract):
         raise MailError("附件与声明的文件类型不匹配。")
     meta = {
         "ref": ref,
-        "index": index,
-        "name": name,
+        "index": entry["index"],
+        "name": entry["name"],
         "size": len(raw),
         "sha256": hashlib.sha256(raw).hexdigest(),
     }
@@ -153,3 +168,120 @@ def save(part, root):
             with suppress(OSError):
                 stage.unlink()
     return {**meta, "saved_as": str(path)}
+
+
+def validate_batch(values):
+    if (
+        not isinstance(values, list) or not 1 <= len(values) <= 10
+        or not all(isinstance(v, str) for v in values) or len(set(values)) != len(values)
+    ):
+        raise MailError("每批请提供 1–10 个不重复的标识。")
+
+
+def _structures(client, prefix, refs):
+    ids = {ref: parse_ref(ref, prefix) for ref in refs}
+    try:
+        data = fetch(client, list(ids.values()), "UID BODYSTRUCTURE")
+    except ParseError:
+        # Some servers return malformed BODYSTRUCTURE for just one message.
+        # Isolate it without retrying network failures or fetching any bodies.
+        data = {}
+        if len(ids) > 1:
+            for uid in ids.values():
+                with suppress(ParseError):
+                    data.update(fetch(client, [uid], "UID BODYSTRUCTURE"))
+    return {ref: data.get(uid, {}) for ref, uid in ids.items()}
+
+
+def _selection(ref, entry):
+    # Detect metadata changes across requests. This is not an access credential.
+    fields = [ref, entry["index"], entry["number"], entry["name"], entry["content_type"],
+              entry["encoded_bytes"], entry["encoding"].hex()]
+    digest = hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:24]
+    return f"{ref}:{entry['index']}:{digest}"
+
+
+def inventory(client, prefix, refs):
+    attachments, errors = [], []
+    for ref, result in _structures(client, prefix, refs).items():
+        try:
+            entries = _entries(result)
+        except MailError as exc:
+            errors.append({"ref": ref, "error": str(exc)})
+            continue
+        for entry in entries:
+            item = {key: entry[key] for key in ("index", "name", "content_type", "encoded_bytes")}
+            item.update(ref=ref, subdirectory=f"mail-{ref}")
+            try:
+                _validate(entry)
+                item["selection"] = _selection(ref, entry)
+            except MailError as exc:
+                item["error"] = str(exc)
+            attachments.append(item)
+    return {"attachments": attachments, "errors": errors, "failed": len(errors)}
+
+
+def parse_selections(selections):
+    validate_batch(selections)
+    items = []
+    for value in selections:
+        match = re.fullmatch(r"([^:]+):([1-9]|[1-4][0-9]|50):[a-f0-9]{24}", value)
+        if not match:
+            raise MailError("请使用附件清单返回的 selection。")
+        parse_ref(match[1])
+        items.append((match[1], int(match[2]), value))
+    return items
+
+
+def receive_batch(client, prefix, items):
+    # Validate the entire plan before requesting the first piece of content.
+    structures = _structures(client, prefix, [ref for ref, _, _ in items])
+    entries = {ref: _entries(result) for ref, result in structures.items()}
+    plan = []
+    for ref, index, selection in items:
+        if index > len(entries[ref]):
+            raise MailError("附件编号已变化，请重新获取清单。")
+        entry = entries[ref][index - 1]
+        _validate(entry)
+        if _selection(ref, entry) != selection:
+            raise MailError("附件信息已变化，请重新获取清单。")
+        plan.append((ref, selection, entry))
+    if sum(entry["encoded_bytes"] for _, _, entry in plan) > MAX_BATCH_WIRE:
+        raise MailError("附件编码后合计超过 25 MiB，请分批保存。")
+
+    # Finish IMAP (including logout) before writing files. A lost connection
+    # cannot hide existing successes from the caller's retry decision.
+    parts = []
+    for ref, selection, entry in plan:
+        row = {"selection": selection, "ref": ref, "index": entry["index"], "name": entry["name"]}
+        try:
+            part = _read_part(client, parse_ref(ref, prefix), ref, entry)
+        except MailError as exc:
+            row["error"] = str(exc)
+            part = None
+        parts.append((row, part))
+    return parts
+
+
+def save_batch(parts, root):
+    results = []
+    for row, part in parts:
+        result = {**row, "ok": False}
+        results.append(result)
+        if part is None:
+            continue
+        try:
+            directory = attachment_root(root) / f"mail-{row['ref']}"
+            directory.mkdir(exist_ok=True)
+            if attachment_root(directory) != directory or directory.parent != root:
+                raise MailError("附件目录已变化，未保存。")
+            result.update(save(part, directory), ok=True)
+        except MailError as exc:
+            result["error"] = str(exc)
+        except OSError:
+            result["error"] = "无法创建或访问邮件子目录。"
+    saved = sum(row["ok"] for row in results)
+    return {
+        "ok": saved == len(results), "saved": saved, "failed": len(results) - saved,
+        "results": results,
+    }

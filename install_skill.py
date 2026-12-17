@@ -18,6 +18,7 @@ FILES = (
     "scripts/mail_evidence.py",
     "scripts/mail_attachments.py",
     "scripts/mail_incoming.py",
+    "scripts/attachment_manager.py",
     "scripts/mail_extract.py",
     "scripts/mail_followup.py",
     "scripts/mail_reader.py",

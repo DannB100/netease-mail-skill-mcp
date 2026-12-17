@@ -14,6 +14,8 @@
 | 找到提及项目验收的邮件，帮我拟一封回复。 | 可编辑的草稿，不自动保存或发送 |
 | 查查上次发出的邮件有没有回信。 | 按 Message-ID 核对已发送副本、关联邮件和可能的状态通知 |
 
+**v1.3 开发预览**　[批量整理收件附件](#批量整理收件附件)和只读 MCP 配置生成器目前在 [main 源码包](https://github.com/DannB100/netease-mail-skill-mcp/archive/refs/heads/main.zip)中。v1.2.0 安装包不含这两项功能。
+
 ## 先用模拟邮箱试一试
 
 ![离线摘要示意，3 封未读中有 1 项待办，周报截止时间为下周五 17 点](docs/digest.gif)
@@ -129,7 +131,17 @@ python -m venv .venv
 
 使用 uv 创建的虚拟环境可能没有 pip，此时可用 `uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt`。
 
-对于支持 stdio 的客户端，下面的 PowerShell 命令会输出包含绝对路径的 JSON。将其中的 netease-mail 合并到已有的 mcpServers 下即可。
+开发版支持直接生成只读 MCP 配置。按客户端所用的 JSON 顶层键选择一行。程序只输出配置，不读取授权码，也不会改动客户端。将输出中的 `netease-mail` 条目合并到同名顶层键下，保留其他服务，然后重启客户端。
+
+~~~powershell
+$server = ".\netease-mail\scripts\mail_server.py"
+.\.venv\Scripts\python.exe $server --print-config mcpServers
+.\.venv\Scripts\python.exe $server --print-config servers --enable-attachments
+~~~
+
+第二行配置示例同时开放附件清单和文字提取。两种格式都设置 `NETEASE_MAIL_READ_ONLY=1`，禁止保存附件、写入草稿和发信。路径可能包含 Windows 用户名，不要公开配置。
+
+使用 v1.2.0 时，也可以运行下面的 PowerShell 命令生成包含绝对路径的 JSON。
 
 ~~~powershell
 @{ mcpServers = @{ "netease-mail" = @{
@@ -165,6 +177,8 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
 | read_attachment | read-attachment | 提取一个指定附件的文本，默认未注册 |
 | download_attachment | download-attachment | 保存一个指定附件，不自动打开，默认未注册 |
+| list_attachments | list-attachments | 只列出最多 10 封信的附件信息，需 --enable-attachments |
+| download_attachments | download-attachments | 按邮件分目录批量保存，另需 --download-dir |
 
 ## 跨账号搜索
 
@@ -226,6 +240,23 @@ python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
 - PDF 最多读取前 80 页，不含 OCR。DOCX 仅读取主文档，XML 上限 8 MiB。两者在独立进程内解析，限制为 15 秒和 384 MiB。最多保留 20 万字符，单次返回最多 3 万字符。请检查 `partial` 和 `text_status`。扫描件或加密文件可能无法提取。
 - 下载还支持 JPEG 和 PNG。单个附件传输编码后限 15 MiB，解码后限 10 MiB。目录必须是已存在的独立本地 NTFS 目录。保存时随机命名、保留扩展名并写入互联网来源标记，返回路径、原名、大小和 SHA-256。不会自动打开文件。
 - **MCP** 追加 `--enable-attachments` 即可读取附件文字。如需保存，再将 `--download-dir` 与专用目录绝对路径作为两个参数传入。下载目录与待发目录不得重叠。工具调用方无法传入输出路径。收件附件与 SMTP 可分别启用。
+
+### 批量整理收件附件
+
+1. 安装依赖后双击 **整理收件附件.cmd**。也可先运行 `.\.venv\Scripts\python.exe -X utf8 tests\offline.py organizer`，使用模拟邮箱体验只读清单。
+2. 填写主题或发件人，按需勾选「仅未读」，点击「查询清单」。默认账号的收件箱每页最多返回 10 封匹配邮件，每封最多列出 50 个具名附件。清单只读取邮件头和结构，空页也可能有下一页。
+3. 单击行或按空格勾选，点击「选目录并预览…」。选择已有的本地 NTFS 专用目录，核对原名、主题、发件人和每封信的 `mail-<ref>` 子目录，再点「确认保存」。每批最多 10 个附件，编码后合计最多 25 MiB。单件沿用上面的限制。
+4. 结果窗口列出原名与实际路径。当前页的成功项会锁定，失败项保留勾选。重新查询后再次下载会生成新副本。
+
+命令行和 MCP 也可以分两步操作。始终使用默认账号、相同文件夹和清单返回的 `selection`。只把明确要保存的项目传给 `selections`，不要自行拼接标识。以下示例中的占位符需替换。
+
+~~~powershell
+$cli = ".\netease-mail\scripts\netease.py"
+python -X utf8 $cli list-attachments "<ref1>" "<ref2>"
+python -X utf8 $cli download-attachments "<selection1>" "<selection2>" --directory "D:\MailDownloads"
+~~~
+
+检查清单中的 `errors` 和各附件的 `error`。账号、文件夹或附件信息变化时请重新查询。若仅部分保存成功，命令仍返回失败状态，请核对 `results` 中各项的 `ok`、`saved_as` 和 `error`，只重试失败项。
 
 ## 从默认账号发信
 

@@ -5,8 +5,10 @@ import base64
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -20,6 +22,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "netease-mail" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import attachment_manager
 import mail_incoming
 import mail_server
 import netease as mail
@@ -195,6 +198,138 @@ class IncomingTests(unittest.TestCase):
             self.assertEqual(self.peers[-1].requests, [])
         self.assertFalse(list(self.directory.iterdir()))
 
+    def test_inventory_metadata_only_and_missing(self):
+        self.box[2] = attached("../unsafe.txt", b"data")
+        self.box[3] = sample()
+        self.box[3].structure = b"NIL"
+        page = attachment_manager.scan("", "", False, "")
+        self.assertEqual((page["count"], page["missing"]), (3, 1))
+        invalid, valid = page["rows"]
+        self.assertNotIn("selection", invalid)
+        self.assertIn("error", invalid)
+        self.assertEqual(valid["name"], "期末通知.txt")
+        self.assertEqual(valid["subject"], "合同确认")
+        self.assertEqual(valid["subdirectory"], f"mail-{self.ref}")
+        self.assertTrue(all(not p.requests for p in self.peers))
+        self.assertFalse(list(self.directory.iterdir()))
+
+    def test_batch_preflight(self):
+        self.box[2] = attached("通知.txt", b"data")
+        refs = [m["ref"] for m in mail.search()["messages"]]
+        choices = [a["selection"] for a in mail.list_attachments(refs)["attachments"]]
+        with patch.object(mail, "credentials", side_effect=AssertionError) as credentials:
+            for bad in ([], [self.ref, self.ref], ["x"] * 11, ["../x"]):
+                self.assertFalse(mail_server.list_attachments(bad)["ok"])
+                self.assertFalse(mail_server.download_attachments(bad)["ok"])
+            self.assertFalse(mail_server.download_attachments(choices * 2)["ok"])
+            with patch.dict(os.environ, NETEASE_MAIL_READ_ONLY="1"):
+                self.assertFalse(mail_server.download_attachments(choices)["ok"])
+            credentials.assert_not_called()
+        with patch.object(mail_incoming, "MAX_BATCH_WIRE", 8):
+            self.assertIn("25 MiB", mail_server.download_attachments(choices)["error"])
+        self.assertFalse(mail_server.download_attachments(choices, folder="已发送")["ok"])
+        with patch.object(mail, "credentials", return_value=("other@126.com", "mock-only")):
+            self.assertFalse(mail_server.download_attachments(choices)["ok"])
+        self.box[1] = attached("改名.txt", "答辩地点：图书馆".encode())
+        self.assertIn("变化", mail_server.download_attachments(choices)["error"])
+        self.assertTrue(all(not p.requests for p in self.peers))
+        self.assertFalse(list(self.directory.iterdir()))
+
+    def test_batch_partial_retry_and_same_name(self):
+        self.box[2] = attached("期末通知.txt", b"data")
+        rows = attachment_manager.scan("", "", False, "")["rows"]
+        choices = [r["selection"] for r in rows]
+        original = self.box[1].sections[b"2"]
+        self.box[1].sections[b"2"] += b"x"
+        result = mail_server.download_attachments(choices)
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["saved"], result["failed"]), (1, 1))
+        success, failed = result["results"]
+        self.assertIn("大小变化", failed["error"])
+        self.assertEqual(self.peers[-1].requests, [(2, b"2"), (1, b"2")])
+        self.box[1].sections[b"2"] = original
+        retry = mail_server.download_attachments([failed["selection"]])
+        self.assertTrue(retry["ok"], retry)
+        self.assertEqual(self.peers[-1].requests, [(1, b"2")])
+        for row in (success, retry["results"][0]):
+            path = Path(row["saved_as"])
+            self.assertEqual(path.parent, self.directory / f"mail-{row['ref']}")
+            self.assertNotEqual(path.name, row["name"])
+            self.assertIn(b"ZoneId=3", Path(str(path) + ":Zone.Identifier").read_bytes())
+        self.assertEqual(len(list(self.directory.rglob("*.txt"))), 2)
+        self.assertFalse(list(self.directory.rglob("*.part")))
+
+    def test_batch_same_mail_and_blocked_directory(self):
+        message = self.box[1]
+        before, after = message.structure.split(b' "mixed"', 1)
+        extra = before[before.index(b'("application"'):]
+        message.structure = before + extra + b' "mixed"' + after
+        message.sections[b"3"] = message.sections[b"2"]
+        rows = mail.list_attachments([self.ref])["attachments"]
+        self.assertEqual([row["index"] for row in rows], [1, 2])
+        choices = [row["selection"] for row in rows]
+        blocked = self.directory / rows[0]["subdirectory"]
+        blocked.write_bytes(b"existing")
+        self.assertEqual(mail_server.download_attachments(choices)["failed"], 2)
+        self.assertEqual(blocked.read_bytes(), b"existing")
+        blocked.unlink()
+        self.assertEqual(mail_server.download_attachments(choices)["saved"], 2)
+        self.assertEqual(len(list(blocked.glob("*.txt"))), 2)
+
+    def test_organizer_preview_and_results(self):
+        root = attachment_manager.tk.Tk()
+        root.withdraw()
+        ui = attachment_manager.Organizer(root)
+        self.addCleanup(root.destroy)
+        self.addCleanup(ui.pool.shutdown)
+
+        def finish():
+            deadline = time.monotonic() + 10
+            while ui.busy and time.monotonic() < deadline:
+                root.update()
+                time.sleep(0.02)
+            self.assertFalse(ui.busy)
+
+        self.assertEqual(len(self.peers), 1)  # Only the search in setUp.
+        ui.load()
+        finish()
+        key = next(iter(ui.rows))
+        ui.toggle(key)
+        self.assertEqual(len(ui.chosen()), 1)
+        with (
+            patch.object(attachment_manager.filedialog, "askdirectory", return_value=str(self.directory)),
+            patch.object(ui, "report") as dialog,
+        ):
+            ui.choose()
+            self.assertIn(f"mail-{self.ref}", dialog.call_args.args[1])
+            self.assertFalse(list(self.directory.iterdir()))
+            self.assertTrue(all(not p.requests for p in self.peers))
+            dialog.call_args.args[2]()
+            finish()
+            self.assertEqual(len(ui.chosen()), 0)
+            self.assertTrue(Path(ui.rows[key]["saved_as"]).is_file())
+            ui.toggle(key)
+            self.assertEqual(len(ui.chosen()), 0)
+
+    def test_generated_readonly_stdio_config(self):
+        cmd = [sys.executable, "-X", "utf8", str(SCRIPTS / "mail_server.py"), "--print-config"]
+        config = json.loads(subprocess.check_output([*cmd, "mcpServers", "--enable-attachments"]))
+        entry = config["mcpServers"]["netease-mail"]
+        self.assertEqual(entry["env"], {"NETEASE_MAIL_READ_ONLY": "1"})
+        self.assertEqual(mail_server.client_config("servers")["servers"]["netease-mail"]["type"], "stdio")
+        invalid = subprocess.run([*cmd, "servers", "--enable-send"], capture_output=True)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertEqual(invalid.stdout, b"")
+
+        async def exercise():
+            async with stdio_client(StdioServerParameters(**entry)) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                names = {t.name for t in (await session.list_tools()).tools}
+                self.assertIn("list_attachments", names)
+                self.assertFalse({"download_attachments", "save_draft", "send_mail", "search_accounts"} & names)
+
+        asyncio.run(exercise())
+
     def test_document_workers(self):
         self.box[1] = attached(
             "作业.docx",
@@ -223,6 +358,11 @@ class IncomingTests(unittest.TestCase):
                 await session.initialize()
                 tools = {t.name: t for t in (await session.list_tools()).tools}
                 self.assertTrue(tools["read_attachment"].annotations.readOnlyHint)
+                self.assertTrue(tools["list_attachments"].annotations.readOnlyHint)
+                batch = tools["download_attachments"]
+                self.assertFalse(batch.annotations.readOnlyHint)
+                self.assertFalse(batch.annotations.idempotentHint)
+                self.assertEqual(set(batch.inputSchema["properties"]), {"selections", "folder"})
                 self.assertFalse(tools["download_attachment"].annotations.readOnlyHint)
                 self.assertNotIn("directory", tools["download_attachment"].inputSchema["properties"])
                 self.assertNotIn("send_mail", tools)
