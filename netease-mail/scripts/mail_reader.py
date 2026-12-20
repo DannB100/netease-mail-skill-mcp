@@ -47,7 +47,7 @@ def date_arg(value):
         d = date.fromisoformat(value)
         if d.isoformat() != value:
             raise ValueError
-    except ValueError:
+    except (ValueError, TypeError):
         raise MailError("日期应为有效的 YYYY-MM-DD。") from None
     return f"{d.day:02d}-{MONTHS[d.month - 1]}-{d.year:04d}"
 
@@ -66,6 +66,8 @@ def criteria(unread, since, before, flagged):
 
 
 def parse_ref(ref, prefix=None):
+    if not isinstance(ref, str) or len(ref) > 27:
+        raise MailError("邮件标识无效，请使用原邮件清单中的 ref。")
     match = re.fullmatch(r"([0-9a-f]{16})-([1-9][0-9]{0,9})", ref)
     if not match or int(match[2]) > MAX_UID or (prefix and match[1] != prefix):
         raise MailError("邮件标识无效或文件夹已变化，请在原文件夹重新搜索。")

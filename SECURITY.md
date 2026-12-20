@@ -23,3 +23,9 @@ Please report vulnerabilities privately via GitHub Security if available. If no 
 若怀疑授权码泄露，请立即在邮箱网页版撤销该授权码，再在本机配置窗口删除或更新对应凭据。仅删除本机记录不会撤销服务端授权。
 
 若发现安全问题，请优先使用仓库 Security 页的私密报告入口（若已启用）。没有私密入口时，可在 Issue 中请求维护者提供联系渠道，不要公开漏洞细节、真实邮件、邮箱地址、授权码、Cookie、会话标识或未脱敏的错误截图。请用虚构数据描述受影响版本、触发条件和影响范围。
+
+## 指定账号的收件附件 / Scoped attachment access
+
+- `--enable-multi-account` 单独启用只增加只读查询。与 `--enable-attachments` 合用才允许对明确来源账号列清单、读选中附件。旧的默认账号下载开关不默许下载其他账号的附件；再开启 `--enable-account-downloads`，指定独立下载目录且关闭全局只读才可本地保存。不要让用户在聊天中提供授权码。
+- Ref 和选择标识绑定原账号、文件夹、服务器 UIDVALIDITY 和附件元数据，不是授权凭证。默认身份变化、元数据过期、未知类型或不合规路径应停止。恢复下载要重新核对；不为解决失败而切换默认账号或扩大权限。
+- The organizer shows saved account metadata on demand; it does not switch account defaults. Filename/path mappings and duplicate protection live only in the current window. Never share real addresses, local paths, message refs or contents in bug reports. The synthetic sandbox uses a disposable local directory; close normally to clean it up.

@@ -44,6 +44,15 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(digest["count"], 3)
             self.assertEqual(digest["messages"][1]["reply_signal"]["status"], "not_requested")
             self.assertEqual(digest["messages"][1]["deadlines"][0]["mention"], "下周五 17 点")
+            # Use an independent synthetic-only process for the opt-in disposable save.
+            rehearsal = json.loads(subprocess.check_output(
+                [sys.executable, "-X", "utf8", "tests/offline.py", "organizer-check"],
+                cwd=src, env={**env, "NETEASE_MAIL_READ_ONLY": "0"}, timeout=30,
+            ))
+            self.assertEqual((rehearsal["saved"], rehearsal["failed"]), (1, 0))
+            self.assertEqual(rehearsal["files"][0]["original"], "课程安排.csv")
+            self.assertTrue(rehearsal["files"][0]["content_ok"])
+            self.assertNotEqual(rehearsal["files"][0]["saved_name"], "课程安排.csv")
             rebuilt = root / "rebuilt.zip"
             self.assertEqual(build(src, rebuilt), build(ROOT, root / "reference.zip"))
 

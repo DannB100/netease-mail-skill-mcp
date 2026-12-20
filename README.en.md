@@ -8,7 +8,7 @@ The MCP server starts with read-only tools. Cross-account access, draft storage,
 
 **v1.2.0** adds [cross-account digests](#inbox-digest), [pending reply checks](#checking-for-pending-replies) and a [conversation timeline](#conversation-timeline). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
-**v1.3 preview** · The [attachment organizer](#organize-incoming-attachments) and read-only MCP configuration generator are available in the [main source ZIP](https://github.com/DannB100/netease-mail-skill-mcp/archive/refs/heads/main.zip). The v1.2.0 ZIP predates these features.
+**v1.3.0-rc.1 local candidate.** The [attachment organizer](#organize-incoming-attachments) supports scoped search, filtering, previews and selected downloads. This document describes the candidate, not the older public download above. See the [changelog](CHANGELOG.md).
 
 ## Try a simulated inbox
 
@@ -94,7 +94,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
 ~~~
 
-The offline example uses synthetic messages. The suite includes a temporary Windows Credential Manager integration test. No live mailbox is required.
+The offline example uses synthetic messages. An inherited global read-only setting also blocks the optional disposable-save rehearsal. The suite includes a temporary Windows Credential Manager integration test. No live mailbox is required.
 
 For Codex CLI, register the default read-only MCP server with the following command.
 
@@ -121,6 +121,8 @@ Merge the `netease-mail` entry into the corresponding object and restart the cli
 | Conversation timeline | mail_thread | Default, read-only |
 | Cross-account search and reading | search_accounts, read_account, digest_accounts | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
+| Inventory and read attachments from an explicit account | list_account_attachments, read_account_attachment | both multi-account and attachment opt-ins |
+| Save files from an explicit account | download_account_attachments | additionally requires --enable-account-downloads and --download-dir, with read-only off |
 | List attachments and extract text | list_attachments, read_attachment | `--enable-attachments` |
 | Save selected attachments | download_attachment, download_attachments | Also set `--download-dir` to an existing, dedicated local NTFS directory |
 | Send and reply | check_smtp, preview_mail, send_mail | `--enable-send` |
@@ -148,16 +150,39 @@ Replace the reference with a search result and the number with its one-based att
 
 ### Organize incoming attachments
 
-Run `.\.venv\Scripts\python.exe -X utf8 tests\offline.py organizer` for a read-only demo. For your default inbox, double-click **整理收件附件.cmd**. Filter by subject, sender or unread status and click **查询清单**. Each page checks headers and MIME structure for up to ten matching messages, listing up to 50 named parts per message. Listing preserves unread status and skips content.
+1. Double-click **整理收件附件.cmd**. Choose a saved source account (or keep **当前默认账号**, the current default). The choice is scoped to this search; it never changes the default or sending identity. Opening the organizer does not query your mailboxes.
+2. Combine sender, subject, unread status, case-insensitive attachment name, exact extension or MIME type, receipt dates and encoded size. Dates use the server's received day: start inclusive, end exclusive. Minimum/maximum are whole KiB, both inclusive. Each page inspects headers and structures for up to ten matching messages, up to 50 named parts each. Listing does not fetch file bytes or mark mail read. Part filters apply to the current page; an empty page can have a continuation.
+3. Click or press Space, or choose **全选本页** / **取消全选** (select/clear this page). Unsupported, over-limit and already saved items are skipped. Limit: ten parts, 25 MiB encoded combined, 15 MiB encoded and 10 MiB decoded per part. Choose a dedicated existing local NTFS directory, review account, original names and subfolders, then confirm. Files are not opened.
+4. Progress is per item, first receiving and checking, then saving. The report and rightmost column map each original name to its actual randomized path. **重试失败项** previews only failed selections again; successful files are not retried. Duplicate protection covers this window, including refreshed pages, not a new session or repeated CLI requests.
 
-Click rows or press Space to select up to ten parts totaling at most 25 MiB encoded. Click **选目录并预览…**, choose a dedicated local NTFS directory and check the originals and `mail-<ref>` subfolders. Click **确认保存** to save. The report maps original names to randomized paths. Only failed items remain selected. Repeating a successful download after refreshing creates another copy.
+**Rehearse without credentials or a network mailbox:**
 
 ~~~powershell
-& $py -X utf8 $cli list-attachments "<ref1>" "<ref2>"
-& $py -X utf8 $cli download-attachments "<selection1>" "<selection2>" --directory "D:\MailDownloads"
+python -X utf8 tests/offline.py organizer           # two simulated accounts, read-only
+python -X utf8 tests/offline.py organizer-sandbox   # local saves, temporary directory removed on normal exit
+python -X utf8 tests/offline.py organizer-check     # fetch from the synthetic second account and verify contents
 ~~~
 
-Keep the original folder and default account. Review `errors` and each attachment's `error`. Pass only selected `selection` values to `download_attachments` as `selections`. Refresh the listing if metadata changes. Partial failures return a nonzero CLI exit code. Check each entry in `results` for `ok`, `saved_as` or `error` before retrying failed items.
+**Example agent workflow.** “List last week's PDFs in my school inbox” → enable `--enable-multi-account --enable-attachments`; search that address and date range with `search_accounts`, then pass up to ten refs from one account/folder to `list_account_attachments` and filter the returned metadata. Do not read the files. To read a selected item, use its original account, folder, ref and index with `read_account_attachment`. Only if the user asks to save, pass selected tokens to `download_account_attachments`: this also requires `--enable-account-downloads --download-dir "D:\MailDownloads"` at startup, with global read-only mode off. Never switch the default account or use another interface to bypass missing permissions.
+
+~~~powershell
+$cli = ".\netease-mail\scripts\netease.py"
+python -X utf8 $cli search --account "demo@126.com" --since 2026-09-01 --before 2026-09-08
+python -X utf8 $cli list-attachments "<ref>" --account "demo@126.com"
+python -X utf8 $cli read-attachment "<ref>" 1 --account "demo@126.com"
+python -X utf8 $cli download-attachments "<selection>" --account "demo@126.com" --directory "D:\MailDownloads"
+~~~
+
+Without `--account`, existing commands use the default account. The default-account MCP downloader still requires `--enable-attachments --download-dir` with read-only mode off; it does not authorize downloads from other accounts. A partial CLI download exits nonzero: inspect each row in `results` and retry only failed items.
+
+**Troubleshooting:**
+
+| Symptom | What to do |
+| --- | --- |
+| Saving or authorizing an account failed | Check the exact saved address and provider region in the local setup window. Verify the client authorization code locally. Never paste it into chat; never change the default as a workaround. |
+| Page empty or account/filters changed | Follow a continuation using the same filters, or start a new search after changing them. Refresh moved, missing or changed messages instead of reusing old references. |
+| Listed item cannot be read or saved | Metadata is not approval. Check allowed type, individual and batch size limits, the dedicated local NTFS directory and read-only mode. |
+| Connection lost, duplicates or partial success | Nothing is written before receiving finishes. For uncertain outcomes, inspect the destination; compare original and actual names and retry only failed items. Never disable checks or retry the entire batch automatically. |
 
 ### Cross-account search
 

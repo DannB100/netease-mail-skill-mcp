@@ -29,6 +29,7 @@ from imapclient.response_parser import parse_response
 from mail_reader import (
     BATCH_SECTION,
     MAX_SECTION,
+    MAX_UID,
     MESSAGE_ID,
     MailError,
     checked,
@@ -86,13 +87,13 @@ def connection(account=None):
     except ssl.SSLError:
         raise MailError("TLS 连接或证书验证失败，请检查系统时间和网络。") from None
     except (TimeoutError, OSError, imaplib.IMAP4.abort):
-        raise MailError(f"连接 {host}:{IMAP_PORT} 超时或中断，请检查网络和代理能否访问 IMAP。") from None
+        raise MailError(f"连接 {host}:{service.imap_port} 超时或中断，请检查网络和代理能否访问 IMAP。") from None
     except imaplib.IMAP4.error:
         raise MailError("IMAP 请求被拒绝，请检查客户端访问权限。") from None
 
 
 def mailbox_name(folder):
-    if not folder.strip() or len(folder) > 512 or re.search(r"[\x00-\x1f\x7f]", folder):
+    if not isinstance(folder, str) or not folder.strip() or len(folder) > 512 or re.search(r"[\x00-\x1f\x7f]", folder):
         raise MailError("文件夹名称无效，请从 folders 的结果中选择。")
     if folder.upper() == "INBOX":
         return "INBOX"
@@ -135,9 +136,14 @@ def _selected(client, address, account, mailbox):
         client.select(mailbox, readonly=True),
         "只读打开文件夹失败，请检查文件夹名称和网易的客户端访问限制。",
     )
-    validity = client.response("UIDVALIDITY")[1][0]
-    if not validity or not validity.isdigit():
-        raise MailError("无法确认文件夹标识，请稍后重试。")
+    epoch = client.response("UIDVALIDITY")[1]
+    validity = epoch[0] if isinstance(epoch, (tuple, list)) and epoch else None
+    if (not isinstance(validity, bytes) or not re.fullmatch(rb"[1-9][0-9]{0,9}", validity)
+            or int(validity) > MAX_UID):
+        raise MailError("无法确认文件夹标识，请重新查询该文件夹。")
+    if (not info or not isinstance(info[0], bytes) or not re.fullmatch(rb"[0-9]{1,10}", info[0])
+            or int(info[0]) > MAX_UID):
+        raise MailError("服务器未返回有效的文件夹计数，请稍后重新查询。")
     # Preserve references from v1 for INBOX. A UID only identifies a message
     # within an account, folder and UIDVALIDITY epoch.
     scope = address.encode() + b"/" + validity
@@ -534,45 +540,65 @@ def digest(
     return {**result, "next_cursor": page["next_cursor"]}
 
 
-def _receive(ref, index, folder, extract):
+def attachment_account(address=None, expected=None):
+    """Pin one identity per operation; an explicit account never falls back to the default."""
+    account = credentials() if address is None else _load_selected(_select_accounts([address], False)[0])
+    if expected is not None and account[0].casefold() != expected.casefold():
+        raise MailError("原查询的账号已变化，请重新查询附件清单。")
+    return account
+
+
+def _receive(ref, index, folder, extract, account=None):
     parse_ref(ref)
     if type(index) is not int or not 1 <= index <= 50:
         raise MailError("附件编号须为 1–50。")
-    with inbox(folder=folder) as (client, prefix, _):
-        return mail_incoming.receive(client, prefix, ref, index, extract=extract)
+    mailbox_name(folder)
+    identity = attachment_account(account)
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
+        return identity[0], mail_incoming.receive(client, prefix, ref, index, extract=extract)
 
 
-def read_attachment(ref, index, folder="INBOX", offset=0, max_chars=8000):
-    if not 0 <= offset < 200000 or not 1 <= max_chars <= 30000:
+def read_attachment(ref, index, folder="INBOX", offset=0, max_chars=8000, *, account=None):
+    if type(offset) is not int or type(max_chars) is not int or not 0 <= offset < 200000 or not 1 <= max_chars <= 30000:
         raise MailError("附件文本偏移量或长度超出范围。")
-    part = _receive(ref, index, folder, True)
-    return {"folder": folder, **mail_incoming.text_page(part, offset, max_chars)}
+    address, part = _receive(ref, index, folder, True, account)
+    return {**({"account": address} if account is not None else {}),
+            "folder": folder, **mail_incoming.text_page(part, offset, max_chars)}
 
 
 def download_attachment(ref, index, directory, folder="INBOX"):
     if mail_sender.read_only():
         raise MailError("当前为全局只读模式，禁止写入附件。")
     root = mail_incoming.attachment_root(directory)
-    part = _receive(ref, index, folder, False)
+    _, part = _receive(ref, index, folder, False)
     return {"folder": folder, **mail_incoming.save(part, root)}
 
 
-def list_attachments(refs, folder="INBOX"):
-    mail_incoming.validate_batch(refs)
-    for ref in refs:
-        parse_ref(ref)
-    with inbox(folder=folder) as (client, prefix, _):
+def _inventory(refs, folder, identity):
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
         return {"folder": folder, **mail_incoming.inventory(client, prefix, refs)}
 
 
-def download_attachments(selections, directory, folder="INBOX"):
+def list_attachments(refs, folder="INBOX", *, account=None):
+    mail_incoming.validate_batch(refs)
+    for ref in refs:
+        parse_ref(ref)
+    mailbox_name(folder)
+    identity = attachment_account(account)
+    return {**({"account": identity[0]} if account is not None else {}), **_inventory(refs, folder, identity)}
+
+
+def download_attachments(selections, directory, folder="INBOX", *, account=None, _expected=None, _progress=None):
     if mail_sender.read_only():
         raise MailError("当前为全局只读模式，禁止写入附件。")
     items = mail_incoming.parse_selections(selections)
     root = mail_incoming.attachment_root(directory)
-    with inbox(folder=folder) as (client, prefix, _):
-        parts = mail_incoming.receive_batch(client, prefix, items)
-    return {"folder": folder, **mail_incoming.save_batch(parts, root)}
+    mailbox_name(folder)
+    identity = attachment_account(account, _expected)
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
+        parts = mail_incoming.receive_batch(client, prefix, items, _progress)
+    return {**({"account": identity[0]} if account is not None else {}),
+            "folder": folder, **mail_incoming.save_batch(parts, root, _progress)}
 
 
 def check_smtp():
@@ -892,6 +918,8 @@ def main():
     collect.set_defaults(action=download_attachments)
     collect.add_argument("selections", nargs="+", help="清单返回的 1–10 个 selection")
     collect.add_argument("--directory", required=True, help="已有专用目录的绝对路径")
+    for command in (extract, inventory, collect):
+        command.add_argument("--account", default=None, help="原搜索结果的已保存邮箱；不改变默认账号")
     for command in (s, r, batch, d, extract, download, inventory, collect):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     params = vars(parser.parse_args())

@@ -3,6 +3,7 @@
 import base64
 import os
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +15,11 @@ import netease as mail
 
 
 def main():
+    sandbox_modes = (["organizer-sandbox"], ["organizer-check"], ["mcp-organizer-sandbox"])
+    if sys.argv[1:] in sandbox_modes and mail.mail_sender.read_only():
+        # Explicitly read-only invocations, even against fake data, must never enable writes.
+        print("当前为全局只读模式，请使用 organizer 演练清单；未创建下载目录。", file=sys.stderr)
+        return 2
     box = sample_box()
     demo = mail.mail_accounts
     accounts = {
@@ -29,13 +35,19 @@ def main():
     notice.header = b"Message-ID: <inbox-9@example.org>\r\n" + notice.header
     box[7].header = b"Message-ID: <inbox-7@example.org>\r\nIn-Reply-To: <demo-9@example.org>\r\n" + box[7].header
     box[1].header = b"Message-ID: <inbox-1@example.org>\r\n" + box[1].header
-    content = base64.b64encode("模拟附件：请于周五前提交项目报告。".encode())
-    notice.structure = (
-        notice.structure.replace(b"12582912", str(len(content)).encode())
-        .replace(literal("合同.pdf".encode()), literal("提交说明.txt".encode()))
-        .replace(b'"application" "pdf"', b'"application" "octet-stream"')
-    )
-    notice.sections[b"2"] = content
+    def text_file(message, name, text):
+        encoded = base64.b64encode(text.encode())
+        message.structure = (
+            message.structure.replace(b"12582912", str(len(encoded)).encode())
+            .replace(literal("合同.pdf".encode()), literal(name.encode()))
+            .replace(b'"application" "pdf"', b'"application" "octet-stream"')
+        )
+        message.sections[b"2"] = encoded
+        return message
+
+    text_file(notice, "提交说明.txt", "模拟附件：请于周五前提交项目报告。")
+    second = text_file(sample("课程安排", "周五下午上课。请回信确认是否参加。", received=date(2026, 9, 3)),
+                       "课程安排.csv", "日期,地点\n周五,模拟教室")
     sent = sample_box()
     for uid, message in sent.items():
         message.header = (
@@ -48,7 +60,7 @@ def main():
 
     def connect(host, *args, **kwargs):
         if host == "imap.126.com":
-            return Server({9: sample("课程安排", "周五下午上课。请回信确认是否参加。", received=date(2026, 9, 3))})
+            return Server({9: second})
         return Server(box, sent_box=sent)
 
     with (
@@ -58,17 +70,54 @@ def main():
         patch.object(demo, "list_accounts", return_value=summaries),
         patch.object(demo, "get_account", side_effect=lambda key, target: accounts[key]),
         patch.object(mail.imaplib, "IMAP4_SSL", side_effect=connect),
+        patch.object(mail.mail_sender.smtplib, "SMTP_SSL", side_effect=AssertionError("no SMTP in offline mode")),
+        patch.object(mail.mail_sender.smtplib, "SMTP", side_effect=AssertionError("no SMTP in offline mode")),
     ):
         clock.today.return_value = date(2026, 9, 2)
         if sys.argv[1:] == ["organizer"]:
             import attachment_manager
 
             attachment_manager.main()
+        elif sys.argv[1:] in (["organizer-sandbox"], ["organizer-check"]):
+            import attachment_manager as organizer
+
+            # Permit disk writes only in this explicitly synthetic mode; no live account or transport.
+            with tempfile.TemporaryDirectory(prefix="网易邮箱 离线演练 ") as tmp, patch.dict(
+                os.environ, NETEASE_MAIL_READ_ONLY="0"
+            ):
+                if sys.argv[1] == "organizer-sandbox":
+                    organizer.main(demo_directory=tmp)
+                else:
+                    import json
+
+                    page = organizer.scan("", "", False, "", account="demo@126.com", name="课程", kind="csv",
+                                          since="2026-09-03", before="2026-09-04", max_kib="1")
+                    result = mail.download_attachments([r["selection"] for r in page["rows"]], tmp,
+                                                       account=page["account"])
+                    rows = [{"original": r["name"], "saved_name": Path(r["saved_as"]).name,
+                             "content_ok": Path(r["saved_as"]).read_text("utf-8") == "日期,地点\n周五,模拟教室"}
+                            for r in result["results"] if r["ok"]]
+                    sys.stdout.reconfigure(encoding="utf-8")
+                    print(json.dumps({"simulation": True, "account": page["account"], "saved": result["saved"],
+                                      "failed": result["failed"], "files": rows}, ensure_ascii=False))
+                    return 0 if result["saved"] == 1 and rows[0]["content_ok"] else 1
+        elif sys.argv[1:] == ["mcp-organizer-sandbox"]:
+            import mail_server
+
+            # Stdio integration fixture: only in-memory mail and a disposable download directory.
+            with tempfile.TemporaryDirectory(prefix="网易 MCP 模拟 ") as tmp, patch.dict(
+                os.environ, NETEASE_MAIL_READ_ONLY="0"
+            ):
+                mail_server.enable_multi_account()
+                mail_server.enable_incoming(tmp)
+                mail_server.enable_account_attachments(downloads=True)
+                mail_server.server.run(transport="stdio")
         elif sys.argv[1:] == ["mcp"]:
             import mail_server
 
             mail_server.enable_incoming()
             mail_server.enable_multi_account()
+            mail_server.enable_account_attachments()
             mail_server.server.run(transport="stdio")
         else:
             return mail.main()

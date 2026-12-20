@@ -14,7 +14,7 @@
 | 找到提及项目验收的邮件，帮我拟一封回复。 | 可编辑的草稿，不自动保存或发送 |
 | 查查上次发出的邮件有没有回信。 | 按 Message-ID 核对已发送副本、关联邮件和可能的状态通知 |
 
-**v1.3 开发预览**　[批量整理收件附件](#批量整理收件附件)和只读 MCP 配置生成器目前在 [main 源码包](https://github.com/DannB100/netease-mail-skill-mcp/archive/refs/heads/main.zip)中。v1.2.0 安装包不含这两项功能。
+**v1.3.0-rc.1 本地候选**　[附件整理器](#批量整理收件附件)支持按账号和文件条件查找、预览和按需保存。本说明对应此候选包，不代表上方公开下载链接已更新。参见 [更新记录](CHANGELOG.md)。
 
 ## 先用模拟邮箱试一试
 
@@ -177,6 +177,8 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
 | read_attachment | read-attachment | 提取一个指定附件的文本，默认未注册 |
 | download_attachment | download-attachment | 保存一个指定附件，不自动打开，默认未注册 |
+| list_account_attachments / read_account_attachment | list-attachments / read-attachment --account | 指定账号；须同时开启多账号和附件 |
+| download_account_attachments | download-attachments --account | 另须允许该账号保存，详见下方附件章节 |
 | list_attachments | list-attachments | 只列出最多 10 封信的附件信息，需 --enable-attachments |
 | download_attachments | download-attachments | 按邮件分目录批量保存，另需 --download-dir |
 
@@ -201,7 +203,7 @@ $cli = ".\netease-mail\scripts\netease.py"
 python -X utf8 $cli search --account demo@163.com --account student@stu.shmtu.edu.cn --subject "答辩" --limit 5
 ~~~
 
-- MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。跨账号工具只读，不改变默认账号或发信身份。
+- MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。这两种工具只读，不改变默认账号或发信身份。
 - 每次最多 5 个账号，`limit` 为每账号 1–10 封。只在本轮取回的结果中按服务器收件时间排序。检查 `accounts` 各项的 `ok`、`missing`、`partial_bodies`。部分账号失败仍会保留其余结果，`partial` 为真时需说明遗漏。
 - 即使 `partial` 为假也可能还有下一页。各邮箱单独翻页，保留原筛选条件，仅指定返回 `next_cursor` 的一个账号并传 `--cursor`。跨账号结果不能直接用于其他账号的拟稿、附件或发信操作。
 
@@ -243,20 +245,39 @@ python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
 
 ### 批量整理收件附件
 
-1. 安装依赖后双击 **整理收件附件.cmd**。也可先运行 `.\.venv\Scripts\python.exe -X utf8 tests\offline.py organizer`，使用模拟邮箱体验只读清单。
-2. 填写主题或发件人，按需勾选「仅未读」，点击「查询清单」。默认账号的收件箱每页最多返回 10 封匹配邮件，每封最多列出 50 个具名附件。清单只读取邮件头和结构，空页也可能有下一页。
-3. 单击行或按空格勾选，点击「选目录并预览…」。选择已有的本地 NTFS 专用目录，核对原名、主题、发件人和每封信的 `mail-<ref>` 子目录，再点「确认保存」。每批最多 10 个附件，编码后合计最多 25 MiB。单件沿用上面的限制。
-4. 结果窗口列出原名与实际路径。当前页的成功项会锁定，失败项保留勾选。重新查询后再次下载会生成新副本。
+1. 双击 **整理收件附件.cmd**。在「来源账号」选一个已保存的邮箱，或保留「当前默认账号」。这个选择只对本次查询生效，不切换默认账号，也不影响发信身份。工具不会主动读取所有邮箱。
+2. 可同时筛选主题、发件人、仅未读、附件名（不区分大小写）、扩展名或完整 MIME 类型。收件日期按服务器记录，起日含、止日不含；最小/最大单位为编码后的整数 KiB，两端都含。每页查最多 10 封命中邮件的邮件头和结构，每封最多 50 个具名部件，不读文件内容，不改已读。附件条件在这一页内过滤，空页也可能有下一页。
+3. 单击或按空格勾选，或用「全选本页／取消全选」。不支持、超限或本窗口已成功保存的项目不会被再次选中。每批至多 10 件，合计编码后不超过 25 MiB；单件不超过 15 MiB 编码／10 MiB 解码。选已有本地 NTFS 专用目录，在预览核对账号、原名和邮件子目录后确认；不会自动打开文件。
+4. 进度按「核对并接收」「保存」分阶段按件显示。结果和表格最右列列出“附件原名 → 实际保存路径”，重名文件也不覆盖。核实报错后点「重试失败项」会再次要求预览确认。成功记录只保留在当前窗口内；重新启动或再次执行 CLI 下载会产生新副本。
 
-命令行和 MCP 也可以分两步操作。始终使用默认账号、相同文件夹和清单返回的 `selection`。只把明确要保存的项目传给 `selections`，不要自行拼接标识。以下示例中的占位符需替换。
+**不接邮箱先体验：**
+
+~~~powershell
+python -X utf8 tests/offline.py organizer           # 两个模拟邮箱，仅查清单
+python -X utf8 tests/offline.py organizer-sandbox   # 可练习保存，正常退出后清理临时目录
+python -X utf8 tests/offline.py organizer-check     # 自动取指定模拟账号附件，核对内容后清理
+~~~
+
+**智能体怎么接：** “只列出学校邮箱这周收到的 PDF” → 同时启用 `--enable-multi-account --enable-attachments`；先用 `search_accounts` 筛选指定地址和收件日，再把同一 `account`、`folder` 的最多 10 个 `ref` 交给 `list_account_attachments`，按名称或类型挑选；不读附件。用户说“读第二份”时用原账号、原文件夹、该项的 `ref/index` 调 `read_account_attachment`。仅当用户要求本地保存时，才把选中的 `selection` 交给 `download_account_attachments`；它还需要启动时额外传 `--enable-account-downloads --download-dir "D:\MailDownloads"` 且未设置全局只读。不要为绕过权限切换默认账号或改用其他工具。所有账号均用演示占位地址替换，不要把授权码传给工具。
 
 ~~~powershell
 $cli = ".\netease-mail\scripts\netease.py"
-python -X utf8 $cli list-attachments "<ref1>" "<ref2>"
-python -X utf8 $cli download-attachments "<selection1>" "<selection2>" --directory "D:\MailDownloads"
+python -X utf8 $cli search --account "demo@126.com" --since 2026-09-01 --before 2026-09-08
+python -X utf8 $cli list-attachments "<ref>" --account "demo@126.com"
+python -X utf8 $cli read-attachment "<ref>" 1 --account "demo@126.com"
+python -X utf8 $cli download-attachments "<selection>" --account "demo@126.com" --directory "D:\MailDownloads"
 ~~~
 
-检查清单中的 `errors` 和各附件的 `error`。账号、文件夹或附件信息变化时请重新查询。若仅部分保存成功，命令仍返回失败状态，请核对 `results` 中各项的 `ok`、`saved_as` 和 `error`，只重试失败项。
+不传 `--account` 时使用旧的默认账号入口。MCP 默认账号的 `download_attachments` 只需 `--enable-attachments --download-dir` 且未启用全局只读；并不会因此开放非默认账号下载。部分成功时 CLI 返回非零；按 `results` 逐件核对，不要整批重试。
+
+**排障：**
+
+| 遇到的问题 | 先做什么 |
+| --- | --- |
+| 找不到指定账号或授权失败 | 在本机配置窗口核对已保存的完整地址和服务区。仅在本机重新验证客户端授权码，不要发给智能体；不要改成默认账号来绕过问题。 |
+| 本页无匹配或刚更换了日期/账号 | 有下一页就用原条件继续；改条件后点“查询清单”。邮件已移动、删除或附件变更时重新获取清单，不能复用旧标识。 |
+| 可以列出，不能读或保存 | 清单是元数据，不保证类型、大小、内容或本地目录合规。只读模式不能保存；检查文件类型、单件/批次大小和已有本地 NTFS 目录。 |
+| 网络中断、重复文件或部分失败 | 若未完成接收阶段不会落盘；未知结果先看目录。只重试失败件，用原名与实际路径核对。不要循环重试或关闭安全检查。 |
 
 ## 从默认账号发信
 
@@ -450,7 +471,7 @@ $preview.review_notes
 
 ## 离线试用与测试
 
-安装依赖后，无需登录即可搜索模拟邮件并提取示例附件。模拟入口强制使用只读模式。
+安装依赖后，无需登录即可搜索模拟邮件并提取示例附件。普通模拟入口强制只读。仅明确选择临时保存演练时允许写合成文件；继承全局只读时，这些演练也会拒绝写入。
 
 ~~~powershell
 $py = ".\.venv\Scripts\python.exe"

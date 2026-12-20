@@ -233,10 +233,13 @@ def parse_selections(selections):
     return items
 
 
-def receive_batch(client, prefix, items):
+def receive_batch(client, prefix, items, progress=None):
     # Validate the entire plan before requesting the first piece of content.
     structures = _structures(client, prefix, [ref for ref, _, _ in items])
-    entries = {ref: _entries(result) for ref, result in structures.items()}
+    try:
+        entries = {ref: _entries(result) for ref, result in structures.items()}
+    except MailError:
+        raise MailError("选中邮件已移动、删除或结构不可读。尚未下载本批附件，请刷新清单。") from None
     plan = []
     for ref, index, selection in items:
         if index > len(entries[ref]):
@@ -260,15 +263,19 @@ def receive_batch(client, prefix, items):
             row["error"] = str(exc)
             part = None
         parts.append((row, part))
+        if progress:
+            progress("核对并接收", len(parts), len(plan))
     return parts
 
 
-def save_batch(parts, root):
+def save_batch(parts, root, progress=None):
     results = []
     for row, part in parts:
         result = {**row, "ok": False}
         results.append(result)
         if part is None:
+            if progress:
+                progress("保存", len(results), len(parts))
             continue
         try:
             directory = attachment_root(root) / f"mail-{row['ref']}"
@@ -279,7 +286,9 @@ def save_batch(parts, root):
         except MailError as exc:
             result["error"] = str(exc)
         except OSError:
-            result["error"] = "无法创建或访问邮件子目录。"
+            result["error"] = "无法创建或访问邮件子目录，请检查同名文件、目录权限和磁盘空间。"
+        if progress:
+            progress("保存", len(results), len(parts))
     saved = sum(row["ok"] for row in results)
     return {
         "ok": saved == len(results), "saved": saved, "failed": len(results) - saved,

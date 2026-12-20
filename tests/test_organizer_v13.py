@@ -1,0 +1,297 @@
+"""v1.3 acceptance: isolated accounts, organizer UI, real stdio and local-only downloads."""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from fake_imap import Server
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from test_incoming import SCRIPTS, attached
+
+import attachment_manager as ui_mod
+import mail_content
+import netease as mail
+
+HERE = Path(__file__).resolve().parent
+PRIMARY = "demo@163.com"
+SECONDARY = "demo@126.com"
+
+
+class OrganizerTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, NETEASE_MAIL_READ_ONLY="0"))
+        acct = mail.mail_accounts
+        accounts = {"a"*16: acct.Account(PRIMARY, "synthetic-only"),
+                    "b"*16: acct.Account(SECONDARY, "synthetic-only")}
+        summaries = [acct.AccountSummary(k, v.email, v.profile, v.email == PRIMARY) for k, v in accounts.items()]
+        self.summaries = self.enterContext(patch.object(acct, "list_accounts", return_value=summaries))
+        self.enterContext(patch.object(acct, "get_account", side_effect=lambda k, _: accounts[k]))
+        self.defaults = self.enterContext(patch.object(mail, "credentials", return_value=accounts["a"*16]))
+        self.enterContext(patch.object(acct, "set_default", side_effect=AssertionError("must not change default")))
+        self.boxes = {"imap.163.com": {1: attached("主账号.txt", b"other")},
+                      "imap.126.com": {1: attached("课程.CSV", "课程,周三".encode())}}
+        self.peers = []
+
+        def connect(host, *args, **kwargs):
+            self.assertIn(host, self.boxes)
+            client = Server(self.boxes[host])
+            self.peers.append((host, client))
+            return client
+
+        self.enterContext(patch.object(mail.imaplib, "IMAP4_SSL", side_effect=connect))
+        self.dest = Path(self.enterContext(tempfile.TemporaryDirectory())) / "中文 安全收件"
+        self.dest.mkdir()
+
+    def tearDown(self):
+        for _, client in self.peers:
+            self.assertFalse(client.failures)
+            self.assertFalse(any(cmd.startswith((b"STORE ", b"UID STORE ", b"APPEND ", b"SELECT ")) for cmd in client.commands))
+
+    def scan(self, **kwargs):
+        return ui_mod.scan("", "", False, kwargs.pop("cursor", ""), account=SECONDARY, **kwargs)
+
+    def test_filters_dates_size_units_and_sparse_pages_do_not_fetch_contents(self):
+        box = self.boxes["imap.126.com"]
+        box[1] = attached("课程.CSV", b"x"*768)  # exactly 1 KiB encoded
+        for uid in range(2, 13):
+            box[uid] = attached("notes.txt", b"ignore")
+        box[2].received = date(2026, 9, 3)
+        options = dict(name="课程", kind=".csv", since="2026-09-02", before="2026-09-03", min_kib="1", max_kib="1")
+        page = self.scan(**options)
+        self.assertEqual(page["rows"], [])
+        self.assertTrue(page["next"])
+        match = self.scan(cursor=page["next"], **options)
+        self.assertEqual([(r["name"], r["encoded_bytes"]) for r in match["rows"]], [("课程.CSV", 1024)])
+        self.assertEqual(match["account"], SECONDARY)
+        self.assertEqual(self.scan(name="notes", kind="APPLICATION/PDF", since="2026-09-03", before="2026-09-04")["count"], 1)
+        self.assertFalse(self.scan(kind="txt", min_kib="1")["rows"])
+        self.assertTrue(all(h == "imap.126.com" and not c.requests for h, c in self.peers))
+        self.defaults.assert_not_called()
+
+    def test_filter_errors_precede_credentials_and_network(self):
+        for inputs in ({"since":"2026-02-30"}, {"since":"2026-01-02","before":"2026-01-01"},
+                       {"min_kib":"3","max_kib":"2"}, {"min_kib":"-1"}, {"max_kib":"0.1"}, {"name":"x"*257}):
+            result = mail.run(self.scan, **inputs)
+            self.assertFalse(result["ok"], inputs)
+            self.assertNotEqual(result["error"], "处理失败，可能是邮件格式或服务器响应异常。", inputs)
+        self.assertFalse(self.peers)
+        self.summaries.assert_not_called()
+
+    def test_missing_mailbox_identity_stops_before_returning_refs(self):
+        client = Mock()
+        account = mail.mail_accounts.Account(PRIMARY, "synthetic-only")
+        for epoch, count, error in ((None, b"1", "文件夹标识"), (b"0", b"1", "文件夹标识"),
+                                    (b"17", None, "文件夹计数"), (b"17", b"-1", "文件夹计数")):
+            with self.subTest(epoch=epoch, count=count):
+                client.select.return_value = ("OK", [count])
+                client.response.return_value = ("UIDVALIDITY", [epoch])
+                with self.assertRaisesRegex(mail.MailError, error):
+                    mail._selected(client, PRIMARY, account, "INBOX")
+                client.select.assert_called_with("INBOX", readonly=True)
+
+    def test_source_pinning_and_foreign_references(self):
+        r = self.scan()["rows"][0]
+        before = len(self.peers)
+        result = mail.run(mail.download_attachments, selections=[r["selection"]], directory=self.dest,
+                          _expected=SECONDARY)
+        self.assertFalse(result["ok"])
+        self.assertIn("账号已变化", result["error"])
+        self.assertEqual(len(self.peers), before)
+        for opts in ({"account":PRIMARY}, {"account":"missing@example.org"}):
+            result = mail.run(mail.download_attachments, selections=[r["selection"]], directory=self.dest, **opts)
+            self.assertFalse(result["ok"])
+        self.assertFalse(list(self.dest.iterdir()))
+        self.assertTrue(all(not c.requests for _,c in self.peers))
+        self.assertNotIn("synthetic-only", json.dumps(result))
+        self.assertFalse(mail.run(mail.read_attachment, ref=r["ref"], index=True, account=SECONDARY)["ok"])
+        self.assertEqual(mail.read_attachment(r["ref"], 1, account=SECONDARY.upper())["account"], SECONDARY)
+
+    def test_network_interruption_and_missing_mail_leave_no_files(self):
+        self.boxes["imap.126.com"][2] = attached("活动.txt", b"demo")
+        items = [r["selection"] for r in self.scan()["rows"]]
+        original = mail.mail_incoming._read_part
+        events = []
+
+        def read(client, uid, ref, entry, **kw):
+            if uid == 1:
+                raise TimeoutError()
+            return original(client, uid, ref, entry, **kw)
+
+        with patch.object(mail.mail_incoming, "_read_part", side_effect=read):
+            result = mail.run(mail.download_attachments, selections=items, directory=self.dest, account=SECONDARY,
+                              _progress=lambda *e: events.append(e))
+        self.assertFalse(result["ok"])
+        self.assertEqual(events, [("核对并接收", 1, 2)])
+        self.assertFalse(list(self.dest.iterdir()))
+        self.boxes["imap.126.com"].pop(1)
+        result = mail.run(mail.download_attachments, selections=items, directory=self.dest, account=SECONDARY)
+        self.assertFalse(result["ok"])
+        self.assertIn("刷新", result["error"])
+        self.assertFalse(list(self.dest.iterdir()))
+
+    def test_chinese_charset_fallback_respects_legitimate_western_mail(self):
+        self.assertEqual(mail_content.decode_bytes("上海".encode(), "iso-8859-1"), "上海")
+        self.assertEqual(mail_content.decode_bytes("上海".encode()[:-1], "windows-1252", partial=True), "上")
+        self.assertEqual(mail_content.decode_bytes("café".encode("latin1"), "iso-8859-1"), "café")
+
+    def test_native_organizer_user_flow(self):
+        subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest",
+                        "test_organizer_v13.OrganizerTests.exercise_native_organizer"],
+                       cwd=HERE, check=True, timeout=30)
+
+    def exercise_native_organizer(self):
+        self.boxes["imap.126.com"][2] = attached("课程.CSV", "另一份活动".encode())
+        bad = self.boxes["imap.126.com"][1]
+        original = bad.sections[b"2"]
+        bad.sections[b"2"] = b""
+        root = ui_mod.tk.Tk()
+        root.withdraw()
+        root.tk.call("tk", "scaling", 2)
+        self.addCleanup(root.destroy)
+        ui = ui_mod.Organizer(root, demo_directory=self.dest)
+        self.addCleanup(ui.pool.shutdown)
+        self.summaries.assert_not_called()
+        ui.account_choices()
+        self.assertIn(SECONDARY, ui.account_box["values"])
+        ui.account.set(SECONDARY)
+        ui.account_changed()
+        ui.kind.set("csv")
+        ui.name.set("课程")
+        self.assertTrue(ui.tree.cget("xscrollcommand") and ui.tree.cget("yscrollcommand"))
+        self.assertGreaterEqual(int(ui_mod.ttk.Style(root).lookup("Mail.Treeview", "rowheight")),
+                                ui_mod.font.nametofont("TkDefaultFont").metrics("linespace"))
+        def finish():
+            deadline = time.monotonic()+10
+            while ui.busy and time.monotonic()<deadline:
+                root.update()
+                time.sleep(0.01)
+            self.assertFalse(ui.busy)
+
+        ui.load()
+        finish()
+        self.assertEqual(len(ui.rows), 2)
+        with patch.object(mail.mail_incoming, "MAX_BATCH_WIRE", max(r["encoded_bytes"] for r in ui.rows.values())):
+            ui.select_page(True)
+            self.assertEqual(len(ui.chosen()), 1)
+        ui.select_page(False)
+        self.assertFalse(ui.chosen())
+        ui.select_page(True)
+        self.assertEqual(len(ui.chosen()), 2)
+        with patch.object(ui, "report") as report:
+            ui.choose()
+            self.assertIn(SECONDARY, report.call_args.args[1])
+            self.assertFalse(list(self.dest.iterdir()))
+            report.call_args.args[2]()
+            finish()
+            self.assertEqual(len(ui.chosen()), 1)
+            self.assertIn("失败 1", ui.status.get())
+            bad.sections[b"2"] = original
+            ui.retry_failed()
+            self.assertIn("已选 1 个", report.call_args.args[1])
+            report.call_args.args[2]()
+            finish()
+            self.assertEqual(self.peers[-1][1].requests, [(1,b"2")])
+            self.assertFalse(ui.chosen())
+        saved = [Path(r["saved_as"]) for r in ui.rows.values()]
+        self.assertEqual({p.read_text("utf8") for p in saved}, {"课程,周三","另一份活动"})
+        for key,r in ui.rows.items():
+            self.assertEqual(ui.tree.set(key, "path"), r["saved_as"])
+            self.assertIn(b"ZoneId=3", Path(r["saved_as"]+":Zone.Identifier").read_bytes())
+        ui.load()
+        finish()
+        ui.select_page(True)
+        self.assertFalse(ui.chosen())
+        ui.since.set("2026-02-30")
+        ui.load()
+        finish()
+        self.assertFalse(ui.rows)
+        self.assertIsNone(ui.source)
+        self.defaults.assert_not_called()
+
+
+class EntryPointTests(unittest.TestCase):
+    def test_stdio_readonly_and_account_download_workflow(self):
+        async def check(mode):
+            params = StdioServerParameters(command=sys.executable, args=["-X","utf8",str(HERE/"offline.py"),mode])
+            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                async def call(name, **opts):
+                    out = await session.call_tool(name, opts)
+                    self.assertFalse(out.isError, out)
+                    return json.loads(out.content[0].text)
+                tools = {t.name:t for t in (await session.list_tools()).tools}
+                self.assertFalse({"send_mail","save_draft","preview_mail"} & tools.keys())
+                self.assertTrue(tools["list_account_attachments"].annotations.readOnlyHint)
+                self.assertTrue(tools["read_account_attachment"].annotations.readOnlyHint)
+                q = await call("search_accounts", accounts=[SECONDARY], subject="课程")
+                msg = q["messages"][0]
+                row = (await call("list_account_attachments", account=msg["account"], refs=[msg["ref"]]))["attachments"][0]
+                r = await call("read_account_attachment", account=SECONDARY, ref=msg["ref"], index=row["index"])
+                self.assertIn("模拟教室",r["text"])
+                invalid = await session.call_tool("read_account_attachment", {"account":SECONDARY,"ref":msg["ref"],"index":True})
+                self.assertTrue(invalid.isError or not json.loads(invalid.content[0].text)["ok"])
+                if mode=="mcp":
+                    self.assertNotIn("download_account_attachments",tools)
+                    self.assertNotIn("download_attachments",tools)
+                else:
+                    tool = tools["download_account_attachments"]
+                    self.assertFalse(tool.annotations.readOnlyHint)
+                    self.assertEqual(set(tool.inputSchema["properties"]), {"account","selections","folder"})
+                    wrong = await call(tool.name,account=PRIMARY,selections=[row["selection"]])
+                    self.assertFalse(wrong["ok"])
+                    saved = await call(tool.name,account=SECONDARY,selections=[row["selection"]])
+                    self.assertEqual((saved["saved"],saved["failed"]),(1,0))
+                    result = saved["results"][0]
+                    dest = Path(result["saved_as"])
+                    self.assertEqual(result["name"], "课程安排.csv")
+                    self.assertNotEqual(dest.name,result["name"])
+                    self.assertEqual(dest.read_text("utf8"), "日期,地点\n周五,模拟教室")
+                    return dest
+        asyncio.run(check("mcp"))
+        temp_path = asyncio.run(check("mcp-organizer-sandbox"))
+        self.assertFalse(temp_path.exists())
+
+    def test_mcp_optional_download_requires_separate_permission(self):
+        base = [sys.executable,"-X","utf8",str(SCRIPTS/"mail_server.py")]
+        with tempfile.TemporaryDirectory() as root:
+            flags = ["--enable-attachments","--enable-multi-account","--download-dir",root]
+            for args, readonly in [(["--enable-account-downloads"],"0"), ([*flags,"--enable-account-downloads"],"1")]:
+                proc = subprocess.run([*base,*args],env={**os.environ,"NETEASE_MAIL_READ_ONLY":readonly},capture_output=True,timeout=15)
+                self.assertNotEqual(proc.returncode,0)
+                self.assertIn("--enable-account-downloads",proc.stderr.decode("utf8"))
+            async def check():
+                params = StdioServerParameters(command=sys.executable,args=[*base[1:],*flags],env={"NETEASE_MAIL_READ_ONLY":"0"})
+                async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                    await session.initialize()
+                    names = {t.name for t in (await session.list_tools()).tools}
+                    self.assertIn("list_account_attachments",names)
+                    self.assertIn("download_attachments",names)
+                    self.assertNotIn("download_account_attachments",names)
+            asyncio.run(check())
+
+    def test_disposable_rehearsal_honors_inherited_readonly(self):
+        for mode in ("organizer-sandbox","organizer-check","mcp-organizer-sandbox"):
+            cmd = [sys.executable,"-X","utf8",str(HERE/"offline.py"),mode]
+            proc = subprocess.run(cmd, env={**os.environ,"NETEASE_MAIL_READ_ONLY":"1"},
+                                  capture_output=True,timeout=15)
+            self.assertEqual(proc.returncode,2)
+            self.assertIn("全局只读",proc.stderr.decode("utf8"))
+            self.assertFalse(proc.stdout)
+
+    def test_real_cli_scoped_attachment_route(self):
+        cmd = [sys.executable, "-X", "utf8", str(HERE/"offline.py")]
+        def run(*args):
+            return json.loads(subprocess.check_output([*cmd,*args],timeout=20))
+        q = run("search","--account",SECONDARY,"--subject","课程")
+        ref = q["messages"][0]["ref"]
+        row = run("list-attachments",ref,"--account",SECONDARY)["attachments"][0]
+        self.assertEqual(row["name"], "课程安排.csv")
+        self.assertIn("模拟教室",run("read-attachment",ref,"1","--account",SECONDARY)["text"])

@@ -21,6 +21,15 @@ def decode_bytes(data: bytes, charset: str = "", partial=False) -> str:
         charset = "gb18030"
     if data.startswith(b"\xef\xbb\xbf"):
         charset = "utf-8-sig"
+    elif charset in ("iso-8859-1", "latin1", "latin-1", "windows-1252") and not data.isascii():
+        # Some mailers label UTF-8 Chinese as a Western single-byte fallback.
+        # Prefer it only if decoding succeeds AND actually yields CJK text.
+        try:
+            candidate = codecs.getincrementaldecoder("utf-8")().decode(data, final=not partial)
+            if re.search(r"[\u3400-\u9fff]", candidate):
+                return candidate
+        except UnicodeDecodeError:
+            pass
     for encoding in (charset, "utf-8", "gb18030"):
         if encoding and re.fullmatch(r"[a-z0-9._-]{1,48}", encoding):
             try:
