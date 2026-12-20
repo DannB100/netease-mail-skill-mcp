@@ -42,6 +42,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(b"delivery-check", run(skill / "scripts/netease.py", "--help"))
             digest = json.loads(run("tests/offline.py", "digest", "--unread", "--limit", "3"))
             self.assertEqual(digest["count"], 3)
+            self.assertEqual(digest["messages"][1]["reply_signal"]["status"], "not_requested")
             self.assertEqual(digest["messages"][1]["deadlines"][0]["mention"], "下周五 17 点")
             rebuilt = root / "rebuilt.zip"
             self.assertEqual(build(src, rebuilt), build(ROOT, root / "reference.zip"))

@@ -40,6 +40,85 @@ def _record(ref, subject, body, *, body_status="ok", partial=False, attachments=
 
 
 class DigestRuleTests(unittest.TestCase):
+    def test_reply_signals_are_directional_not_task_or_date_guesses(self):
+        cases = (
+            ("通知", "请在本周五前直接回信确认人数。", "requested", "body", "回信"),
+            ("Response requested", "The room has changed.", "requested", "subject", "Response requested"),
+            ("Invite", "Could you reply by Friday?", "requested", "body", "Could you reply"),
+            ("报告", "请在周五前提交报告。无需回复本邮件。", "not_requested", "body", "无需回复"),
+            ("Report", "Please upload by tomorrow. No reply is required.", "not_requested", "body", "No reply"),
+            ("Update", "You don't have to reply.", "not_requested", "body", "don't have to reply"),
+            ("时间", "请在系统里确认参会；周五前上传表格。", "not_detected", None, None),
+            ("通知", "我们请您回信告知到场人数。", "requested", "body", "请您回信"),
+            ("通知", "我们不用回复，他们也不用回复。", "not_detected", None, None),
+            ("Update", "We do not reply to automated notices.", "not_detected", None, None),
+            ("行政通知", "No further written response is required.", "not_requested", "body", "No further written"),
+            ("答复：请回信确认人数", "谢谢，已收到。", "not_detected", None, None),
+            ("Re[2]: reply required", "Thank you.", "not_detected", None, None),
+            ("Update", "No response is requested.", "not_requested", "body", "No response"),
+            ("Update", "I will reply on Friday.", "not_detected", None, None),
+            ("Re: Please reply by Monday", "Thanks.\n> Please reply before Monday.", "not_detected", None, None),
+            ("回复：请回信", "收到。\n-- \n请直接回复本邮件。", "not_detected", None, None),
+        )
+        for subject, body, state, source, phrase in cases:
+            with self.subTest(subject=subject, body=body):
+                item = digest_mod.summarize_message({"ref": "one"}, _record("one", subject, body))
+                signal = item["reply_signal"]
+                self.assertEqual(signal["status"], state)
+                if source:
+                    evidence, = signal["evidence"]
+                    self.assertEqual(evidence["source"], source)
+                    self.assertIn(phrase, evidence["snippet"])
+                    self.assertIn(evidence["snippet"], {"body": body, "subject": subject}[source])
+                else:
+                    self.assertEqual(signal["evidence"], [])
+                if subject == "报告":
+                    self.assertEqual(item["category"], "action")
+                    self.assertEqual([d["mention"] for d in item["deadlines"]], ["周五"])
+
+    def test_conflicting_and_qualified_reply_language_requires_review(self):
+        for subject, body, directions in (
+            ("Please reply", "There is no need to reply.", {"request", "waiver"}),
+            ("会议", "请勿回复这封邮件，但请回信到项目组邮箱。", {"request", "waiver"}),
+            ("通知", "如有异议，请直接回复本邮件。", {"request"}),
+            ("Update", "No reply needed unless something has changed.", {"waiver"}),
+            ("Update", "If the slot is full,\nplease reply.", {"request"}),
+            ("Update", "No immediate response required.", {"waiver"}),
+            ("Update", "No need to reply until Friday.", {"waiver"}),
+            ("变更", "暂时无需回复本邮件。", {"waiver"}),
+            ("Survey", "Please respond via the portal.", {"request"}),
+        ):
+            with self.subTest(subject=subject, body=body):
+                signal = digest_mod.summarize_message({"ref": "r"}, _record("r", subject, body))["reply_signal"]
+                self.assertEqual(signal["status"], "review")
+                self.assertEqual({e["kind"] for e in signal["evidence"]}, directions)
+        body = " ".join(["Could you reply today?"] * 30 + ["No response necessary."])
+        signal = digest_mod.summarize_message({"ref": "r"}, _record("r", "", body))["reply_signal"]
+        self.assertEqual(signal["status"], "review")
+        self.assertEqual(len(signal["evidence"]), 2)
+
+    def test_soft_wrapped_request_and_long_evidence(self):
+        body = "背景" * 180 + "。Could you\nreply by Friday?"
+        row = digest_mod.summarize_message({"ref": "r"}, _record("r", "", body))
+        self.assertEqual((row["category"], row["reply_signal"]["status"]), ("action", "requested"))
+        self.assertEqual(row["todos"][0]["snippet"], row["reply_signal"]["evidence"][0]["snippet"])
+        body = "背景" * 180 + "请回复本邮件。" + "请直接回复。" * 25
+        signal = digest_mod.summarize_message({"ref": "r"}, _record("r", "", body))["reply_signal"]
+        item, = signal["evidence"]
+        self.assertIn("请回复", item["snippet"])
+        self.assertLessEqual(len(item["snippet"]), digest_mod.MAX_SNIPPET)
+
+    def test_incomplete_or_withheld_sources_do_not_expose_reply_excerpts(self):
+        for row in (
+            _record("r", "Please reply", "verification code: 123456"),
+            _record("r", "会员专享优惠券", "请回信确认。"),
+            _record("r", "Please reply", "Should not be quoted", partial=True),
+            _record("r", "Please reply", "", body_status="no_text"),
+            {"ref": "r", "ok": False, "subject": "Please reply"},
+        ):
+            signal = digest_mod.summarize_message({"ref": "r"}, row)["reply_signal"]
+            self.assertEqual(signal, {"status": "review", "evidence": []})
+
     def test_priority_reasons_stable_order_and_redaction(self):
         records = [
             _record("promo", "紧急优惠券", "请于今天前领取。"),
@@ -456,6 +535,13 @@ class DigestImapAndEntryTests(unittest.TestCase):
         self.assertEqual(cli_out["count"], 3)
         self.assertEqual(cli_out["priority_counts"], {"high": 2, "review": 0, "normal": 1, "low": 0})
         self.assertEqual(cli_out["failed"], 0)
+        self.assertEqual(cli_out["reply_signal_counts"], {
+            "requested": 0, "not_requested": 1, "review": 0, "not_detected": 2,
+        })
+        weekly = cli_out["messages"][1]
+        self.assertEqual(weekly["reply_signal"]["status"], "not_requested")
+        self.assertIn("无需回复本邮件", weekly["reply_signal"]["evidence"][0]["snippet"])
+        self.assertEqual(weekly["priority_reason"], "task_and_deadline")
         self.assertEqual(sum(cli_out["category_counts"].values()), 3)
         self.assertEqual(cli_out["messages"][1]["deadlines"][0]["mention"], "下周五 17 点")
 
@@ -477,6 +563,20 @@ class DigestImapAndEntryTests(unittest.TestCase):
                 data = json.loads(reply.content[0].text)
                 self.assertTrue(data["ok"], data)
                 self.assertEqual(data["count"], 2)
+                self.assertEqual(sum(data["reply_signal_counts"].values()), data["count"])
+                multi = await session.call_tool("digest_accounts", {"all_accounts": True, "limit": 2})
+                self.assertFalse(multi.isError)
+                merged = json.loads(multi.content[0].text)
+                self.assertEqual(merged["reply_signal_counts"], {
+                    "requested": 1, "not_requested": 1, "review": 0, "not_detected": 1,
+                })
+                requests = [m for m in merged["messages"] if m["reply_signal"]["status"] == "requested"]
+                self.assertEqual(len(requests), 1)
+                course = requests[0]
+                self.assertEqual((course["account"], course["category"]), ("demo@126.com", "action"))
+                self.assertIn("请回信确认", course["reply_signal"]["evidence"][0]["snippet"])
+                for report in merged["accounts"]:
+                    self.assertEqual(sum(report["reply_signal_counts"].values()), report["count"])
                 self.assertEqual(data["messages"], cli_out["messages"][:2])
                 page = await session.call_tool(
                     "inbox_digest", {"unread": True, "cursor": data["next_cursor"]}

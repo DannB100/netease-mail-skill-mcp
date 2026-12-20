@@ -48,7 +48,7 @@ def main():
 
     def connect(host, *args, **kwargs):
         if host == "imap.126.com":
-            return Server({9: sample("课程安排", "周五下午上课。", received=date(2026, 9, 3))})
+            return Server({9: sample("课程安排", "周五下午上课。请回信确认是否参加。", received=date(2026, 9, 3))})
         return Server(box, sent_box=sent)
 
     with (

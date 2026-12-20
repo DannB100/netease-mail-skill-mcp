@@ -105,6 +105,36 @@ _DATE_CORE = (
     r")"
 )
 
+# Reply wording is distinct from a task (e.g. uploading a file). Waivers
+# come first so "no response required" is not matched as a positive request.
+_ZH_REPLY = r"(?:回复|回覆|回信|回邮|复函|答复)"
+_WAIVER = (
+    rf"(?:无需|无须|不必|不用|不需要|请勿|不要|勿)\s*(?:您|你)?\s*(?:再|另行|专门|单独|直接)?\s*{_ZH_REPLY}"
+    r"|\b(?:no\s+(?:(?:further|additional|immediate|written|email)\s+){0,2}"
+    r"(?:reply|response)\s+(?:is\s+)?(?:requested|needed|required|necessary|expected)"
+    r"|(?:reply|response)\s+is\s+not\s+(?:requested|required|needed|necessary|expected)"
+    r"|(?:no\s+need\s+(?:for\s+you\s+)?to|do(?:\s+not|n['’]t)(?:\s+(?:need|have)\s+to)?)\s+"
+    r"(?:reply|respond|write\s+back))\b"
+)
+_REQUEST = (
+    rf"(?:请|麻烦|能否|可否|务必)\s*(?:您|你)?\s*(?:(?:在|于)?\s*{_DATE_CORE}\s*(?:之?前)?\s*)?"
+    rf"(?:尽快|及时|直接|以邮件形式)?\s*{_ZH_REPLY}"
+    r"|\b(?:(?:please|kindly|(?:could|would|can)\s+you(?:\s+please)?)\s+"
+    r"(?:reply|respond|write\s+back|email\s+(?:me|us))"
+    r"|^(?:(?:a|your)\s+)?(?:reply|response)\s+(?:is\s+)?(?:requested|required))\b"
+)
+_REPLY_CUE = re.compile(rf"(?P<waiver>{_WAIVER})|(?P<request>{_REQUEST})", re.IGNORECASE)
+_REPLY_QUALIFIER = re.compile(
+    r"如果|若|如有|如需|如遇|如未|如无|除非|否则|(?:系统|问卷|表单|平台|群聊)(?:中|里|内|上)"
+    r"|\b(?:if|unless|only\s+when|in\s+case|portal|survey|online\s+form)\b", re.IGNORECASE,
+)
+_REPLY_REPORTED = re.compile(
+    r"(?:(?:我们|咱们|他们|她们|本人|我|他|她)(?:也|都|通常|一般)?|\b(?:I|we|they|he|she)(?:\s+usually)?)\s*$",
+    re.I,
+)
+_REPLY_DELAY = re.compile(r"暂时|目前|暂不|立刻|立即|马上|\b(?:yet|immediate(?:ly)?|until|for now|right away)\b", re.I)
+_REPLY_STATES = ("requested", "not_requested", "review", "not_detected")
+
 _DEADLINE_PATTERNS = (
     re.compile(
         rf"(?:截止(?:时间|日期)?|截至|到期(?:时间|日期)?|有效期至|最晚|最迟|不晚于|不得晚于)"
@@ -236,6 +266,40 @@ def _extract_deadlines(clause: str) -> list[str]:
     return found
 
 
+def _reply_signal(sources: list[tuple[str, str]], *, withheld: bool) -> dict:
+    """Describe explicit wording, not whether the mailbox owner owes or has sent a reply."""
+    if withheld:
+        return {"status": "review", "evidence": []}
+    evidence = {}
+    qualified = False
+    for source, block in sources:
+        # Join soft-wrapped lines before testing a request and its qualifier.
+        # Keep subject and body separate. Quoted history was already removed.
+        for sentence in _SENTENCE_SPLIT_RE.split(_clean(block)):
+            conditional = bool(_REPLY_QUALIFIER.search(sentence))
+            delayed = bool(_REPLY_DELAY.search(sentence))
+            for cue in _REPLY_CUE.finditer(sentence):
+                if _REPLY_REPORTED.search(sentence, max(0, cue.start() - 40), cue.start()):
+                    if not any(pronoun in cue.group() for pronoun in ("您", "你")):
+                        continue  # "We do not reply ..." describes the sender.
+                kind = cue.lastgroup
+                uncertain = conditional or (kind == "waiver" and delayed)
+                qualified |= uncertain
+                if kind not in evidence or uncertain and not evidence[kind][0]:
+                    evidence[kind] = (uncertain, {
+                        "kind": kind, "source": source, "snippet": _excerpt(sentence, cue.start()),
+                    })
+    if qualified or len(evidence) > 1:
+        status = "review"
+    elif "request" in evidence:
+        status = "requested"
+    elif "waiver" in evidence:
+        status = "not_requested"
+    else:
+        status = "not_detected"
+    return {"status": status, "evidence": [entry for _, entry in evidence.values()]}
+
+
 def _brief_summary(fresh: str, body_status: str, had_quote: bool, attachment_count: int) -> str:
     if body_status == "no_text":
         if attachment_count:
@@ -278,6 +342,7 @@ def summarize_message(row: dict, record: dict | None) -> dict:
             "subject": subject,
             "redacted": redacted,
             "category": "unreadable",
+            "reply_signal": {"status": "review", "evidence": []},
             "summary": "",
             "todos": [],
             "deadlines": [],
@@ -299,12 +364,18 @@ def summarize_message(row: dict, record: dict | None) -> dict:
     seen_deadlines: set[str] = set()
 
     # A reply often keeps an obsolete request or deadline in its subject.
-    inherited = re.match(r"^(?:re|fwd?|回复|转发)\s*[:：]", subject, re.IGNORECASE)
+    inherited = re.match(r"^(?:(?:re|fwd?)(?:\[\d{1,3}\])?|回复|答复|回覆|转发|轉寄)\s*[:：]", subject, re.I)
     sources = [("subject", subject)] if subject and not inherited else []
     if fresh:
-        sources.extend(("body", sent) for sent in _sentences(fresh))
+        sources.append(("body", fresh))
 
-    for source_name, sentence in sources:
+    partial = bool(record.get("partial_message") or record.get("next_offset") is not None)
+    reply_signal = _reply_signal(sources, withheld=is_security or is_promo or partial or body_status != "ok")
+    sentences = (
+        (name, sent) for name, content in sources
+        for sent in (_sentences(content) if name == "body" else (content,))
+    )
+    for source_name, sentence in sentences:
         if is_security or is_promo:
             break
         for clause in _clauses(sentence):
@@ -324,6 +395,12 @@ def summarize_message(row: dict, record: dict | None) -> dict:
                     seen_deadlines.add(dkey)
                     snippet = _excerpt(clause, clause.index(mention))
                     deadlines.append({"mention": mention, "source": source_name, "snippet": snippet})
+
+    # A direct reply request can be the only task (e.g. "Could you reply?").
+    # Reuse the same matched evidence even when the phrase spans a soft line break.
+    if not todos and reply_signal["status"] == "requested":
+        entry = reply_signal["evidence"][0]
+        todos.append({"text": entry["snippet"], "source": entry["source"], "snippet": entry["snippet"]})
 
     if is_security:
         category = "security"
@@ -348,6 +425,7 @@ def summarize_message(row: dict, record: dict | None) -> dict:
         "flagged": record.get("flagged"),
         "subject": subject,
         "category": category,
+        "reply_signal": reply_signal,
         "redacted": redacted,
         "summary": "验证类邮件，内容已隐藏。"
         if redacted
@@ -355,7 +433,7 @@ def summarize_message(row: dict, record: dict | None) -> dict:
         "todos": todos,
         "deadlines": deadlines,
         "body_status": body_status,
-        "partial_message": bool(record.get("partial_message") or record.get("next_offset") is not None),
+        "partial_message": partial,
         "next_offset": record.get("next_offset"),
         "attachment_count": attachment_count,
     }
@@ -392,11 +470,13 @@ def summarize_page(items: list[dict], priority_first: bool) -> dict:
     if priority_first:
         items.sort(key=lambda item: _PRIORITY_ORDER.index(item["priority"]))
     priorities = Counter(item["priority"] for item in items)
+    reply_counts = Counter(item["reply_signal"]["status"] for item in items)
     return {
         "count": len(items),
         "failed": sum(not item["ok"] for item in items),
         "category_counts": dict(sorted(Counter(item["category"] for item in items).items())),
         "priority_counts": {key: priorities[key] for key in _PRIORITY_ORDER},
+        "reply_signal_counts": {key: reply_counts[key] for key in _REPLY_STATES},
         "messages": items,
     }
 
