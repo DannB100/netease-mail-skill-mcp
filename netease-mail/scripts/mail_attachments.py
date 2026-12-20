@@ -243,9 +243,9 @@ def _inspect_content(ext, raw):
         or b"openssh-key-v1\x00" in raw
         or raw.startswith((b"\x03\xd9\xa2\x9a", b"SQLite format 3\x00"))
     ):
-        raise MailError("附件内容疑似密钥或敏感凭据库，已阻止发送。")
+        raise MailError("附件内容疑似密钥或敏感凭据库，已停止处理。")
     if _is_pe_binary(raw) or raw.startswith(b"\x7fELF"):
-        raise MailError("不允许发送可执行程序或动态库。")
+        raise MailError("不支持将可执行程序或动态库作为附件处理。")
     if ext == ".zip":
         _inspect_zip(raw)
     elif ext not in {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"} and zipfile.is_zipfile(

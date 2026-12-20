@@ -1,5 +1,6 @@
 """v1.3 acceptance: isolated accounts, organizer UI, real stdio and local-only downloads."""
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -136,6 +137,38 @@ class OrganizerTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("刷新", result["error"])
         self.assertFalse(list(self.dest.iterdir()))
+
+    def test_real_size_boundaries_are_checked_before_or_after_decoding(self):
+        # Ordinary synthetic text at the production limits, without changing policy constants.
+        box = self.boxes["imap.126.com"]
+        raw = b"a" * (10 * 1024**2)
+        box[1] = attached("教学记录.txt", raw)
+        row = self.scan()["rows"][0]
+        saved = mail.download_attachments([row["selection"]], self.dest, account=SECONDARY)
+        self.assertEqual(saved["saved"], 1)
+        path = Path(saved["results"][0]["saved_as"])
+        self.assertEqual(path.stat().st_size, len(raw))
+        self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), hashlib.sha256(raw).digest())
+        box[2] = attached("超出一字节.txt", raw + b"x")
+        rows = self.scan()["rows"]
+        report = mail.run(mail.download_attachments, selections=[r["selection"] for r in rows],
+                          directory=self.dest, account=SECONDARY)
+        self.assertIn("25 MiB", report["error"])
+        self.assertFalse(self.peers[-1][1].requests)
+        oversized = next(r for r in rows if r["name"] == "超出一字节.txt")
+        report = mail.download_attachments([oversized["selection"]], self.dest, account=SECONDARY)
+        self.assertEqual(report["failed"], 1)
+        self.assertIn("10 MiB", report["results"][0]["error"])
+        # A declared wire size over 15 MiB is visible as a blocked row, without fetching content.
+        msg = box[2]
+        msg.structure = msg.structure.replace(str(oversized["encoded_bytes"]).encode(),
+                                              str(15 * 1024**2 + 1).encode())
+        blocked = next(r for r in self.scan()["rows"] if r["name"] == oversized["name"])
+        self.assertIn("15 MiB", blocked["error"])
+        self.assertNotIn("selection", blocked)
+        self.assertFalse(self.peers[-1][1].requests)
+        self.assertEqual(len(list(self.dest.rglob("*.txt"))), 1)
+        self.assertFalse(list(self.dest.rglob("*.part")))
 
     def test_chinese_charset_fallback_respects_legitimate_western_mail(self):
         self.assertEqual(mail_content.decode_bytes("上海".encode(), "iso-8859-1"), "上海")
