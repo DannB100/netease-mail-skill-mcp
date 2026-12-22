@@ -37,10 +37,10 @@ def decode_payload(data, encoding):
     raise MailError("附件传输编码异常，未保存。")
 
 
-def _entries(result):
+def _entries(result, *, name_limit=50):
     entries = []
     try:
-        body_plan(result.get(b"BODYSTRUCTURE"), entries)
+        body_plan(result.get(b"BODYSTRUCTURE"), entries, name_limit=name_limit)
     except BAD_FORMAT:
         raise MailError("无法识别邮件结构，可能已移动或删除。") from None
     return entries
@@ -66,6 +66,8 @@ def _validate(entry, *, extract=False):
     if size is None or not 0 <= size <= MAX_WIRE:
         raise MailError("附件长度未知或编码后超过 15 MiB。")
     name = entry["name"]
+    if entry.get("invalid_name"):
+        raise MailError("原附件名过长或包含控制字符，未下载。")
     ext = Path(name).suffix.lower()
     if re.search(r'[\\/:<>"|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]', name) or name.startswith("."):
         raise MailError("附件名异常，未下载。")
@@ -202,14 +204,18 @@ def _selection(ref, entry):
 
 
 def inventory(client, prefix, refs):
-    attachments, errors = [], []
+    attachments, errors, truncated = [], [], []
+    if not refs:
+        return {"attachments": [], "errors": [], "failed": 0, "truncated_refs": []}
     for ref, result in _structures(client, prefix, refs).items():
         try:
-            entries = _entries(result)
+            entries = _entries(result, name_limit=51)
         except MailError as exc:
             errors.append({"ref": ref, "error": str(exc)})
             continue
-        for entry in entries:
+        if len(entries) > 50:
+            truncated.append(ref)
+        for entry in entries[:50]:
             item = {key: entry[key] for key in ("index", "name", "content_type", "encoded_bytes")}
             item.update(ref=ref, subdirectory=f"mail-{ref}")
             try:
@@ -218,7 +224,22 @@ def inventory(client, prefix, refs):
             except MailError as exc:
                 item["error"] = str(exc)
             attachments.append(item)
-    return {"attachments": attachments, "errors": errors, "failed": len(errors)}
+    return {"attachments": attachments, "errors": errors, "failed": len(errors), "truncated_refs": truncated}
+
+
+def matches(item, name, kind, min_kib, max_kib):
+    """Match the display name and the transfer size, never inspect file contents."""
+    filename = item["name"].casefold()
+    if name not in filename:
+        return False
+    if kind and kind not in (Path(filename).suffix.lstrip("."), item["content_type"].casefold()):
+        return False
+    size = item["encoded_bytes"]
+    if min_kib is not None and (size is None or size < min_kib * 1024):
+        return False
+    if max_kib is not None and (size is None or size < 0 or size > max_kib * 1024):
+        return False
+    return True
 
 
 def parse_selections(selections):
@@ -233,10 +254,13 @@ def parse_selections(selections):
     return items
 
 
-def receive_batch(client, prefix, items):
+def receive_batch(client, prefix, items, progress=None):
     # Validate the entire plan before requesting the first piece of content.
     structures = _structures(client, prefix, [ref for ref, _, _ in items])
-    entries = {ref: _entries(result) for ref, result in structures.items()}
+    try:
+        entries = {ref: _entries(result) for ref, result in structures.items()}
+    except MailError:
+        raise MailError("选中邮件已移动、删除或结构不可读。尚未下载本批附件，请刷新清单。") from None
     plan = []
     for ref, index, selection in items:
         if index > len(entries[ref]):
@@ -260,15 +284,19 @@ def receive_batch(client, prefix, items):
             row["error"] = str(exc)
             part = None
         parts.append((row, part))
+        if progress:
+            progress("核对并接收", len(parts), len(plan))
     return parts
 
 
-def save_batch(parts, root):
+def save_batch(parts, root, progress=None):
     results = []
     for row, part in parts:
         result = {**row, "ok": False}
         results.append(result)
         if part is None:
+            if progress:
+                progress("保存", len(results), len(parts))
             continue
         try:
             directory = attachment_root(root) / f"mail-{row['ref']}"
@@ -279,7 +307,9 @@ def save_batch(parts, root):
         except MailError as exc:
             result["error"] = str(exc)
         except OSError:
-            result["error"] = "无法创建或访问邮件子目录。"
+            result["error"] = "无法创建或访问邮件子目录，请检查同名文件、目录权限和磁盘空间。"
+        if progress:
+            progress("保存", len(results), len(parts))
     saved = sum(row["ok"] for row in results)
     return {
         "ok": saved == len(results), "saved": saved, "failed": len(results) - saved,

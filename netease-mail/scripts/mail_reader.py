@@ -11,6 +11,7 @@ from email.parser import BytesHeaderParser
 from imapclient.exceptions import ProtocolError
 from imapclient.response_parser import parse_fetch_response
 from mail_content import body_plan, body_text, headers
+from mail_digest import contains_code
 from mail_evidence import MESSAGE_ID
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -47,7 +48,7 @@ def date_arg(value):
         d = date.fromisoformat(value)
         if d.isoformat() != value:
             raise ValueError
-    except ValueError:
+    except (ValueError, TypeError):
         raise MailError("日期应为有效的 YYYY-MM-DD。") from None
     return f"{d.day:02d}-{MONTHS[d.month - 1]}-{d.year:04d}"
 
@@ -66,6 +67,8 @@ def criteria(unread, since, before, flagged):
 
 
 def parse_ref(ref, prefix=None):
+    if not isinstance(ref, str) or len(ref) > 27:
+        raise MailError("邮件标识无效，请使用原邮件清单中的 ref。")
     match = re.fullmatch(r"([0-9a-f]{16})-([1-9][0-9]{0,9})", ref)
     if not match or int(match[2]) > MAX_UID or (prefix and match[1] != prefix):
         raise MailError("邮件标识无效或文件夹已变化，请在原文件夹重新搜索。")
@@ -163,12 +166,18 @@ def match_excerpt(text, needle):
 
 
 def search_page(
-    client, prefix, total, args, sender, subject, limit, cursor, recipient="", show_to=False, body=""
+    client, prefix, total, args, sender, subject, limit, cursor, recipient="", show_to=False, body="",
+    *, cursor_scope=None,
 ):
     """Bound SEARCH replies by sequence range and guard against page drift with UIDs."""
     sender, subject, recipient = sender.casefold(), subject.casefold(), recipient.casefold()
     needle = " ".join(body.split()).casefold()
     filters = [prefix, args, sender, subject, recipient]
+    if cursor_scope is not None:
+        # A legacy bare ref has no filter binding. Never accept it in new workflows.
+        if "-" in cursor:
+            raise MailError("请使用原筛选条件下返回的翻页标识。")
+        filters.append(cursor_scope)
     if needle:
         filters.append(needle)
         if "-" in cursor:
@@ -267,7 +276,7 @@ def search_page(
     return finish()
 
 
-def read_messages(client, prefix, refs, offset, max_chars, show_to=False, *, cap=None):
+def read_messages(client, prefix, refs, offset, max_chars, show_to=False, *, cap=None, for_summary=False):
     """Share the metadata fetch and group messages by the selected MIME section."""
     uids = [parse_ref(ref, prefix) for ref in refs]
     cap = cap or (MAX_SECTION if len(refs) == 1 else BATCH_SECTION)
@@ -335,16 +344,30 @@ def read_messages(client, prefix, refs, offset, max_chars, show_to=False, *, cap
                     continue
                 part = plans[uid][attempt]
                 try:
-                    text = body_text(part, raw[:cap])
+                    quotes = set() if for_summary and part.html else None
+                    text = body_text(part, raw[:cap], quoted_lines=quotes)
                 except BAD_FORMAT:
                     if attempt + 1 < len(plans[uid]):
                         continue
                     fail(uid, "无法解码此邮件的正文。")
                     continue
                 end = offset + max_chars
+                excerpt = text[offset:end]
+                # A code in the subject or first segment may only be identified
+                # by a label later in the already decoded part. Never fetch more.
+                if for_summary and end < len(text) and contains_code(text):
+                    records[uid]["code_detected"] = True
+                if quotes:
+                    # Mark only the bounded excerpt, after calculating offsets
+                    # against the original text returned by read_mail.
+                    first = text.count("\n", 0, offset)
+                    excerpt = "\n".join(
+                        ("> " if i in quotes else "") + line
+                        for i, line in enumerate(excerpt.split("\n"), first)
+                    )
                 partial = part.size > len(raw) or len(raw) > cap
                 records[uid].update(
-                    body=text[offset:end],
+                    body=excerpt,
                     body_status="truncated" if partial else "ok" if text else "empty",
                     next_offset=end if end < len(text) else None,
                     partial_message=partial,

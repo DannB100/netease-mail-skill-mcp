@@ -265,7 +265,7 @@ class SenderTests(unittest.TestCase):
         for text, reason in (
             ("请于周五前提交。请于周六前回复。", "多个"),
             ("请于周五前提交。原安排已取消。", "取消"),
-            ("请于周五前提交。" + "长正文" * 1200, "完整"),
+            ("请于周五前提交。" + "长正文" * 10000, "完整"),
         ):
             with self.subTest(reason=reason):
                 self.box[3] = sample("更新", text)
@@ -274,6 +274,20 @@ class SenderTests(unittest.TestCase):
                 self.assertNotIn("周五", result["draft"]["body"])
                 self.assertNotIn("周六", result["draft"]["body"])
                 self.assertNotIn("review_notes", result["draft"])
+        self.connect.assert_not_called()
+
+    def test_draft_reads_late_dates_and_cancellations_before_rendering(self):
+        _, ref = self.conversation()
+        text = "长正文" * 1200 + "。请于周五前提交。"
+        self.box[3] = sample("更新", text)
+        preview = mail.draft_reply(ref)
+        self.assertFalse(preview["partial_message"])
+        self.assertIn("周五", preview["draft"]["body"])
+        self.box[3] = sample("更新", text + "原安排已取消。无需回复。")
+        amended = mail.draft_reply(ref)
+        self.assertNotIn("周五", amended["draft"]["body"])
+        self.assertIn("取消", str(amended["review_notes"]))
+        self.assertIn("无需回复", str(amended["review_notes"]))
         self.connect.assert_not_called()
 
     def test_draft_invite_and_quoted_history(self):

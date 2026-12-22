@@ -8,7 +8,7 @@ The MCP server starts with read-only tools. Cross-account access, draft storage,
 
 **v1.2.0** adds [cross-account digests](#inbox-digest), [pending reply checks](#checking-for-pending-replies) and a [conversation timeline](#conversation-timeline). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
-**v1.3 preview** · The [attachment organizer](#organize-incoming-attachments) and read-only MCP configuration generator are available in the [main source ZIP](https://github.com/DannB100/netease-mail-skill-mcp/archive/refs/heads/main.zip). The v1.2.0 ZIP predates these features.
+**v1.3.0-rc.3 candidate** · Summarize long messages in sections, draft from the original receiving account or use the [attachment organizer](#organize-incoming-attachments) to review selected files. These features are in the candidate package and source tree. The top link points to the latest stable release. See the [changelog](CHANGELOG.md).
 
 ## Try a simulated inbox
 
@@ -21,9 +21,10 @@ python -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install -r requirements-skill.txt
 & $py -X utf8 tests\offline.py digest --unread --limit 3
+& $py -X utf8 tests\offline.py search-attachments --account demo@126.com --kind csv
 ~~~
 
-Look for the weekly report (周报) and its deadline (下周五 17 点, next Friday at 5 PM). The digest keeps the original wording. See the [contribution guide](CONTRIBUTING.md) and [MIT license](LICENSE).
+The weekly report (周报) has a deadline of next Friday at 5 PM and explicitly waives a reply. The second example finds 课程安排.csv in a separate simulated inbox without downloading it. See the [contribution guide](CONTRIBUTING.md) and [MIT license](LICENSE).
 
 ## Set up the Skill
 
@@ -94,7 +95,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
 ~~~
 
-The offline example uses synthetic messages. The suite includes a temporary Windows Credential Manager integration test. No live mailbox is required.
+The offline example uses synthetic messages. An inherited global read-only setting also blocks the optional disposable-save rehearsal. The suite includes a temporary Windows Credential Manager integration test. No live mailbox is required.
 
 For Codex CLI, register the default read-only MCP server with the following command.
 
@@ -119,9 +120,12 @@ Merge the `netease-mail` entry into the corresponding object and restart the cli
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
 | Pending replies | pending_replies | Default, read-only |
 | Conversation timeline | mail_thread | Default, read-only |
-| Cross-account search and reading | search_accounts, read_account, digest_accounts | `--enable-multi-account` |
+| Cross-account reading and drafting | search_accounts, read_account, digest_accounts, draft_account_reply | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
+| Inventory and read attachments from an explicit account | list_account_attachments, read_account_attachment | both multi-account and attachment opt-ins |
+| Save files from an explicit account | download_account_attachments | additionally requires --enable-account-downloads and --download-dir, with read-only off |
 | List attachments and extract text | list_attachments, read_attachment | `--enable-attachments` |
+| Find files by name, type, size and headers | search_attachments | `--enable-attachments` plus `--enable-multi-account` when specifying an account |
 | Save selected attachments | download_attachment, download_attachments | Also set `--download-dir` to an existing, dedicated local NTFS directory |
 | Send and reply | check_smtp, preview_mail, send_mail | `--enable-send` |
 | Attach files to outgoing mail | preview_mail, send_mail | Also set `--attachment-dir` to a separate existing directory |
@@ -148,16 +152,47 @@ Replace the reference with a search result and the number with its one-based att
 
 ### Organize incoming attachments
 
-Run `.\.venv\Scripts\python.exe -X utf8 tests\offline.py organizer` for a read-only demo. For your default inbox, double-click **整理收件附件.cmd**. Filter by subject, sender or unread status and click **查询清单**. Each page checks headers and MIME structure for up to ten matching messages, listing up to 50 named parts per message. Listing preserves unread status and skips content.
+1. Double-click **整理收件附件.cmd**. Choose a saved source account (or keep **当前默认账号**, the current default). The choice is scoped to this search; it never changes the default or sending identity. Opening the organizer does not query your mailboxes.
+2. Combine sender, subject, unread status, case-insensitive attachment name, exact extension or MIME type, receipt dates and encoded size. Dates use the server's received day: start inclusive, end exclusive. Minimum/maximum are whole KiB, both inclusive. Each page inspects headers and structures for up to ten matching messages, up to 50 named parts each. Listing does not fetch file bytes or mark mail read. Part filters apply to the current page; an empty page can have a continuation.
+3. Click or press Space, or choose **全选本页** / **取消全选** (select/clear this page). Unsupported, over-limit and already saved items are skipped. Limit: ten parts, 25 MiB encoded combined, 15 MiB encoded and 10 MiB decoded per part. Choose a dedicated existing local NTFS directory, review account, original names and subfolders, then confirm. Files are not opened.
+4. Progress is per item, first receiving and checking, then saving. The report and rightmost column map each original name to its actual randomized path. **重试失败项** previews only failed selections again; successful files are not retried. Duplicate protection covers this window, including refreshed pages, not a new session or repeated CLI requests.
 
-Click rows or press Space to select up to ten parts totaling at most 25 MiB encoded. Click **选目录并预览…**, choose a dedicated local NTFS directory and check the originals and `mail-<ref>` subfolders. Click **确认保存** to save. The report maps original names to randomized paths. Only failed items remain selected. Repeating a successful download after refreshing creates another copy.
+Choose **上一页** to query the previous page again. The detail field lets you select and copy long paths. Start a fresh query after changing filters.
+
+**Try the offline organizer**
 
 ~~~powershell
-& $py -X utf8 $cli list-attachments "<ref1>" "<ref2>"
-& $py -X utf8 $cli download-attachments "<selection1>" "<selection2>" --directory "D:\MailDownloads"
+python -X utf8 tests/offline.py organizer           # two simulated accounts, read-only
+python -X utf8 tests/offline.py organizer-sandbox   # local saves, temporary directory removed on normal exit
+python -X utf8 tests/offline.py organizer-check     # fetch from the synthetic second account and verify contents
 ~~~
 
-Keep the original folder and default account. Review `errors` and each attachment's `error`. Pass only selected `selection` values to `download_attachments` as `selections`. Refresh the listing if metadata changes. Partial failures return a nonzero CLI exit code. Check each entry in `results` for `ok`, `saved_as` or `error` before retrying failed items.
+**Search for files directly**
+
+`search_attachments` searches one account and folder in one IMAP session per page. Combine `name` (substring), `kind` (one extension or full MIME type), `min_kib`, `max_kib`, `sender`, `subject`, `unread`, `since` and `before`. Only headers and structure are fetched. If you already have specific message references, use `list_attachments` or `list_account_attachments`.
+
+- `limit` sets the number of matching messages per page (1–10). `message_count` counts messages checked and `count` counts matching files. Follow `next_cursor` with unchanged filters even when the current page has no matches.
+- For `partial=true`, check `missing` for missing headers, `errors` for unreadable structures and `truncated_refs` for messages exceeding the 50 named parts inspected per message. Blocked items include an `error` instead of a `selection`.
+- Explicit accounts require `--enable-multi-account --enable-attachments`. Use the original `account`, `folder`, `ref` and `index` with `read_account_attachment`. Only on explicit request, pass selected values to `download_account_attachments`. This requires `--enable-account-downloads --download-dir "D:\MailDownloads"` at startup with global read-only mode off. Keep the original account and permissions.
+
+~~~powershell
+$cli = ".\netease-mail\scripts\netease.py"
+python -X utf8 $cli search-attachments --account "demo@126.com" --kind pdf --since 2026-09-01 --before 2026-09-08
+python -X utf8 $cli list-attachments "<ref>" --account "demo@126.com"
+python -X utf8 $cli read-attachment "<ref>" 1 --account "demo@126.com"
+python -X utf8 $cli download-attachments "<selection>" --account "demo@126.com" --directory "D:\MailDownloads"
+~~~
+
+Without `--account`, existing commands use the default account. The default-account MCP downloader still requires `--enable-attachments --download-dir` with read-only mode off; it does not authorize downloads from other accounts. A partial CLI download exits nonzero: inspect each row in `results` and retry only failed items.
+
+**Troubleshooting:**
+
+| Symptom | What to do |
+| --- | --- |
+| Saving or authorizing an account failed | Check the exact saved address and provider region in the local setup window. Verify the client authorization code locally. Never paste it into chat; never change the default as a workaround. |
+| Page empty or account/filters changed | Follow a continuation using the same filters, or start a new search after changing them. Refresh moved, missing or changed messages instead of reusing old references. |
+| Listed item cannot be read or saved | Metadata is not approval. Check allowed type, individual and batch size limits, the dedicated local NTFS directory and read-only mode. |
+| Connection lost, duplicates or partial success | Nothing is written before receiving finishes. For uncertain outcomes, inspect the destination; compare original and actual names and retry only failed items. Never disable checks or retry the entire batch automatically. |
 
 ### Cross-account search
 
@@ -180,7 +215,11 @@ The order is `high` (starred or both a task and a deadline), `review` (verificat
 Run `digest` or call `inbox_digest` for the latest 5 messages by default, up to 20 per page. Use `--unread` for unread messages or `--folder` to select another folder. The digest leaves flags untouched, skips attachments and does not save messages locally.
 
 - `category_counts` covers the current page. Pass `next_cursor` as `--cursor` with unchanged filters to continue. Check `missing` and `failed` for gaps.
-- The digest examines the first 3,000 characters per message, with a 512 KiB transfer cap per text part. For `partial_message`, check the original via `ref`. Use `next_offset` to continue reading when available.
+- In this development build, each message has `reply_signal.status`: `requested` (explicit reply request), `not_requested` (explicit waiver or “do not reply”), `review` (conditional, conflicting, incomplete or withheld), or `not_detected`. `evidence` includes at most one subject/body excerpt per direction. Use the message's `ref` to check the source; `reply_signal_counts` covers this page only.
+- “Please upload the report by Friday. No reply needed.” is a task with a deadline, not a request to email back. The signal describes wording, not who owes a reply, whether anyone already replied or whether a deadline applies to replying. It never triggers a draft or send.
+- Each digest analyzes up to 30,000 characters per message by default. Set `--max-segments 1` or `max_segments=1` to limit this to 3,000 characters. Values range from 1 to 10. The transfer cap stays at 512 KiB per text part.
+- Long messages include an ordered `segments` array with brief summaries for roughly 3,000 characters each. Local rules check the combined text for code labels, quotations, tasks and conflicting requests before splitting. Short or redacted messages have no segment previews. Each email counts once.
+- For `partial_message`, check the original using the same account, folder and `ref`. Continue with `next_offset` when available. A segment index is not a reading offset. A capped transfer may have no continuation offset.
 - Local Chinese and English rules extract a short summary, up to five candidate tasks and five explicit deadlines per message with supporting snippets. Relative dates stay as written. Verify important dates against the original.
 - Recognized verification-code messages return `redacted: true` and omit the original subject and body in digests. Detection is incomplete and applies only to digests. Treat all content as untrusted.
 
@@ -210,6 +249,21 @@ Treat `candidate` as no match in this scan. A `related` message directly referen
 ## Reply drafts
 
 Use `draft-reply "<ref>"` or `draft_reply` to generate an editable Chinese template without saving or sending. Check the suggested From address, ignored Reply-To and any quoted dates. Without a valid Message-ID the draft is unthreaded.
+
+For an explicit mailbox, use `draft-reply REF --account ADDRESS --folder FOLDER` or the opt-in MCP tool `draft_account_reply` with the original `account`, `ref` and `folder`. This requires `--enable-multi-account` on the MCP server. It never switches the default or retries against a different mailbox. Check `draft.sender`. Saving, previewing and sending remain limited to the default account.
+
+Try both features with simulated messages in PowerShell. Only the offline script needs `--long-demo`. The course notice puts the reply deadline after character 3,000.
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+$demo = "tests\offline.py"
+$page = & $py -X utf8 $demo --long-demo digest --all-accounts --unread --priority-first --limit 2 | ConvertFrom-Json
+$course = $page.messages | Where-Object { $_.account -eq "demo@126.com" }
+$course.segments | Format-Table index, summary
+$result = & $py -X utf8 $demo --long-demo draft-reply $course.ref --account $course.account --folder $page.folder --style concise | ConvertFrom-Json
+$result.draft
+$result | Format-List threaded, saved, sent, review_notes
+~~~
 
 Choose `formal`, `concise` or `polite` (default) with CLI `--style` or MCP `style`. Local rules distinguish invitations, submission requests, general tasks and notices. A single deadline keeps the original wording. The template omits dates for incomplete messages, multiple deadlines and detected changes or cancellations. Read `review_notes` for warnings such as “no reply needed”. Both `style` and `review_notes` stay outside the editable `draft`.
 

@@ -14,7 +14,7 @@
 | 找到提及项目验收的邮件，帮我拟一封回复。 | 可编辑的草稿，不自动保存或发送 |
 | 查查上次发出的邮件有没有回信。 | 按 Message-ID 核对已发送副本、关联邮件和可能的状态通知 |
 
-**v1.3 开发预览**　[批量整理收件附件](#批量整理收件附件)和只读 MCP 配置生成器目前在 [main 源码包](https://github.com/DannB100/netease-mail-skill-mcp/archive/refs/heads/main.zip)中。v1.2.0 安装包不含这两项功能。
+**v1.3.0-rc.3 候选版**　长信自动分段，可用收到原信的账号拟回复。也可以用[附件整理器](#批量整理收件附件)按邮箱筛选和勾选文件。以下新功能可在本版源码或候选包中体验。顶部链接仍指向最新正式版。参见[更新记录](CHANGELOG.md)。
 
 ## 先用模拟邮箱试一试
 
@@ -27,9 +27,29 @@ python -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install -r requirements-skill.txt
 & $py -X utf8 tests\offline.py digest --unread --limit 3
+& $py -X utf8 tests\offline.py search-attachments --account demo@126.com --kind csv
 ~~~
 
-示例包含三封虚构邮件。可以在周报的 `deadlines` 中看到「下周五 17 点」。想连接自己的邮箱，请看[快速开始](#快速开始)。
+第一个示例中，周报要求「下周五 17 点」前提交，但无需回信。第二个示例在另一个模拟邮箱里找到「课程安排.csv」，只列文件信息。连接自己的邮箱请看[快速开始](#快速开始)。
+
+### 两个邮箱，一封长信
+
+「看一下两个邮箱的未读邮件。哪封要回？请用收信的账号拟个简短回复，先别答应参加。」
+
+下面的演示使用两个模拟邮箱。`--long-demo` 会把摄影课通知的回复要求放到第 3000 个字符之后。在 PowerShell 中继续执行。
+
+~~~powershell
+$demo = "tests\offline.py"
+$page = & $py -X utf8 $demo --long-demo digest --all-accounts --unread --priority-first --limit 2 | ConvertFrom-Json
+$page.messages | Format-Table account, subject, @{n="reply";e={$_.reply_signal.status}}
+$course = $page.messages | Where-Object { $_.account -eq "demo@126.com" -and $_.subject -eq "课程安排" }
+$course.segments | Format-Table index, summary
+$preview = & $py -X utf8 $demo --long-demo draft-reply $course.ref --account $course.account --folder $page.folder --style concise | ConvertFrom-Json
+$preview.draft
+$preview | Format-List threaded, saved, sent, review_notes
+~~~
+
+周报仍有提交任务，但无需回复。课程通知第二段有「周四 18:00 前回复确认是否参加」。草稿的发件人是 `demo@126.com`，模拟默认账号仍是 `demo@163.com`，`saved` 和 `sent` 均为 `false`。`--long-demo` 只属于模拟脚本，真实邮箱的 `digest` 会自动分段。
 
 独立项目，与网易及相关学校无官方隶属关系。由 DannB100 以 [MIT 许可证](LICENSE) 发布源码。参阅[安全与隐私](SECURITY.md)和[参与开发](CONTRIBUTING.md)。
 
@@ -168,6 +188,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
 | draft_reply | draft-reply | 根据原信拟回复，可编辑，不保存、不发送 |
+| draft_account_reply | draft-reply --account | 按原信来源拟回复，MCP 需开启 --enable-multi-account |
 | delivery_check | delivery-check | 按完整 Message-ID 只读核对已发送副本和关联记录 |
 | pending_replies | pending-replies | 核对近期已发送邮件可能缺少的回信 |
 | mail_thread | thread | 从一封邮件查看收件箱与已发送里的关联往来 |
@@ -177,7 +198,10 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | send_mail | send --confirm | 提交已核对的邮件及同一份附件字节 |
 | read_attachment | read-attachment | 提取一个指定附件的文本，默认未注册 |
 | download_attachment | download-attachment | 保存一个指定附件，不自动打开，默认未注册 |
+| list_account_attachments / read_account_attachment | list-attachments / read-attachment --account | 指定账号；须同时开启多账号和附件 |
+| download_account_attachments | download-attachments --account | 另须允许该账号保存，详见下方附件章节 |
 | list_attachments | list-attachments | 只列出最多 10 封信的附件信息，需 --enable-attachments |
+| search_attachments | search-attachments | 按文件条件和邮件头直接查清单，需 --enable-attachments，指定账号还需 --enable-multi-account |
 | download_attachments | download-attachments | 按邮件分目录批量保存，另需 --download-dir |
 
 ## 跨账号搜索
@@ -201,7 +225,7 @@ $cli = ".\netease-mail\scripts\netease.py"
 python -X utf8 $cli search --account demo@163.com --account student@stu.shmtu.edu.cn --subject "答辩" --limit 5
 ~~~
 
-- MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。跨账号工具只读，不改变默认账号或发信身份。
+- MCP 在 `mail_server.py` 启动参数中增加 `--enable-multi-account` 并重启。调用 `search_accounts` 时传 `accounts` 地址列表或 `all_accounts=true`。用 `read_account` 传回原来的 `account`、`ref` 和 `folder`。这两种工具只读，不改变默认账号或发信身份。
 - 每次最多 5 个账号，`limit` 为每账号 1–10 封。只在本轮取回的结果中按服务器收件时间排序。检查 `accounts` 各项的 `ok`、`missing`、`partial_bodies`。部分账号失败仍会保留其余结果，`partial` 为真时需说明遗漏。
 - 即使 `partial` 为假也可能还有下一页。各邮箱单独翻页，保留原筛选条件，仅指定返回 `next_cursor` 的一个账号并传 `--cursor`。跨账号结果不能直接用于其他账号的拟稿、附件或发信操作。
 
@@ -243,20 +267,47 @@ python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
 
 ### 批量整理收件附件
 
-1. 安装依赖后双击 **整理收件附件.cmd**。也可先运行 `.\.venv\Scripts\python.exe -X utf8 tests\offline.py organizer`，使用模拟邮箱体验只读清单。
-2. 填写主题或发件人，按需勾选「仅未读」，点击「查询清单」。默认账号的收件箱每页最多返回 10 封匹配邮件，每封最多列出 50 个具名附件。清单只读取邮件头和结构，空页也可能有下一页。
-3. 单击行或按空格勾选，点击「选目录并预览…」。选择已有的本地 NTFS 专用目录，核对原名、主题、发件人和每封信的 `mail-<ref>` 子目录，再点「确认保存」。每批最多 10 个附件，编码后合计最多 25 MiB。单件沿用上面的限制。
-4. 结果窗口列出原名与实际路径。当前页的成功项会锁定，失败项保留勾选。重新查询后再次下载会生成新副本。
+1. 双击 **整理收件附件.cmd**。在「来源账号」选一个已保存的邮箱，或保留「当前默认账号」。这个选择只对本次查询生效，不切换默认账号，也不影响发信身份。工具不会主动读取所有邮箱。
+2. 可同时筛选主题、发件人、仅未读、附件名（不区分大小写）、扩展名或完整 MIME 类型。收件日期按服务器记录，起日含、止日不含；最小/最大单位为编码后的整数 KiB，两端都含。每页查最多 10 封命中邮件的邮件头和结构，每封最多 50 个具名部件，不读文件内容，不改已读。附件条件在这一页内过滤，空页也可能有下一页。
+3. 单击或按空格勾选，或用「全选本页／取消全选」。不支持、超限或本窗口已成功保存的项目不会被再次选中。每批至多 10 件，合计编码后不超过 25 MiB；单件不超过 15 MiB 编码／10 MiB 解码。选已有本地 NTFS 专用目录，在预览核对账号、原名和邮件子目录后确认；不会自动打开文件。
+4. 进度按「核对并接收」「保存」分阶段按件显示。结果和表格最右列列出“附件原名 → 实际保存路径”，重名文件也不覆盖。核实报错后点「重试失败项」会再次要求预览确认。成功记录只保留在当前窗口内；重新启动或再次执行 CLI 下载会产生新副本。
 
-命令行和 MCP 也可以分两步操作。始终使用默认账号、相同文件夹和清单返回的 `selection`。只把明确要保存的项目传给 `selections`，不要自行拼接标识。以下示例中的占位符需替换。
+单击「上一页」会按原条件重新查询。窗口只记住翻页标识和本次保存记录。长路径可在底部详情栏选中复制。更改筛选条件后请重新查询。
+
+**用模拟邮箱练习**
+
+~~~powershell
+python -X utf8 tests/offline.py organizer           # 两个模拟邮箱，仅查清单
+python -X utf8 tests/offline.py organizer-sandbox   # 可练习保存，正常退出后清理临时目录
+python -X utf8 tests/offline.py organizer-check     # 自动取指定模拟账号附件，核对内容后清理
+~~~
+
+**直接查附件**
+
+`search_attachments` 一次只查一个邮箱和文件夹。可传 `name`（文件名子串）、`kind`（单个扩展名或完整 MIME）、`min_kib`、`max_kib`、`sender`、`subject`、`unread`、`since` 和 `before`。一次登录即可完成一页搜索，不读正文或附件内容。已知具体邮件时也可传 `ref` 列表给 `list_attachments` 或 `list_account_attachments`。
+
+- `limit` 限制的是每页匹配的邮件数，取值 1–10。`message_count` 是本页检查附件的邮件数，`count` 是匹配附件数。`next_cursor` 非空时，即使本页没有匹配项，也可保留原条件继续查。
+- `partial=true` 时核对 `missing`（缺失邮件头数）、`errors`（不可读的结构）和 `truncated_refs`（只检查前 50 个具名附件的邮件）。带 `error` 的文件没有可用的 `selection`。
+- 查指定邮箱需要 `--enable-multi-account --enable-attachments`。读取时把返回的 `account`、`folder` 和选中项的 `ref`、`index` 传给 `read_account_attachment`。仅当用户要求保存时，才把选中的 `selection` 交给 `download_account_attachments`。还需在启动时额外指定 `--enable-account-downloads --download-dir "D:\MailDownloads"`，且全局只读模式未启用。保持原账号和权限，切勿把授权码传给工具。
 
 ~~~powershell
 $cli = ".\netease-mail\scripts\netease.py"
-python -X utf8 $cli list-attachments "<ref1>" "<ref2>"
-python -X utf8 $cli download-attachments "<selection1>" "<selection2>" --directory "D:\MailDownloads"
+python -X utf8 $cli search-attachments --account "demo@126.com" --kind pdf --since 2026-09-01 --before 2026-09-08
+python -X utf8 $cli list-attachments "<ref>" --account "demo@126.com"
+python -X utf8 $cli read-attachment "<ref>" 1 --account "demo@126.com"
+python -X utf8 $cli download-attachments "<selection>" --account "demo@126.com" --directory "D:\MailDownloads"
 ~~~
 
-检查清单中的 `errors` 和各附件的 `error`。账号、文件夹或附件信息变化时请重新查询。若仅部分保存成功，命令仍返回失败状态，请核对 `results` 中各项的 `ok`、`saved_as` 和 `error`，只重试失败项。
+不传 `--account` 时使用旧的默认账号入口。MCP 默认账号的 `download_attachments` 只需 `--enable-attachments --download-dir` 且未启用全局只读；并不会因此开放非默认账号下载。部分成功时 CLI 返回非零；按 `results` 逐件核对，不要整批重试。
+
+**排障：**
+
+| 遇到的问题 | 先做什么 |
+| --- | --- |
+| 找不到指定账号或授权失败 | 在本机配置窗口核对已保存的完整地址和服务区。仅在本机重新验证客户端授权码，不要发给智能体；不要改成默认账号来绕过问题。 |
+| 本页无匹配或刚更换了日期/账号 | 有下一页就用原条件继续；改条件后点“查询清单”。邮件已移动、删除或附件变更时重新获取清单，不能复用旧标识。 |
+| 可以列出，不能读或保存 | 清单是元数据，不保证类型、大小、内容或本地目录合规。只读模式不能保存；检查文件类型、单件/批次大小和已有本地 NTFS 目录。 |
+| 网络中断、重复文件或部分失败 | 若未完成接收阶段不会落盘；未知结果先看目录。只重试失败件，用原名与实际路径核对。不要循环重试或关闭安全检查。 |
 
 ## 从默认账号发信
 
@@ -337,7 +388,11 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 可以直接问「最近 5 封未读邮件中，哪些需要我回复？列出截止时间和原文依据」。使用 `digest` 或 MCP 的 `inbox_digest`，默认读取 5 封，每页最多 20 封。可用 `--unread` 仅看未读，或用 `--folder` 指定文件夹。按需只读，不改已读状态，不下载附件，不在本地保存邮件。
 
 - `category_counts` 只统计当前页。若 `next_cursor` 有值，可用相同筛选条件加 `--cursor` 继续。检查 `missing` 和 `failed`，避免遗漏读取失败的邮件。
-- 每封最多分析前 3000 字符，每个正文部分最多读取 512 KiB。若 `partial_message` 为真，使用 `ref` 单独核对原文。若有 `next_offset`，可从该位置续读。
+- 本地开发版新增回信线索：每封的 `reply_signal.status` 区分明确请回信（`requested`）、明说无需或请勿回复（`not_requested`）、条件不清、线索冲突或内容受限（`review`）和未检出（`not_detected`）。`evidence` 最多各列一条请求和免回的主题或正文片段，用同封的 `ref` 核对。当前页数目见 `reply_signal_counts`。
+- 例如“下周五 17 点前提交周报，无需回复本邮件”仍有提交任务和期限，但**不是一封要回的邮件**。只有“请回信确认是否参加”这样明确的措辞才算回信线索。不据此判断你是否已经回复、群发邮件具体要谁回或已获代回授权。不将别的任务日期直接当作回信期限。
+- 每封默认分析前 30000 个字符，每个正文部分仍最多读取 512 KiB 传输数据。`--max-segments 1` 只分析前 3000 字符，CLI 和 MCP 的 `max_segments` 可选 1–10。分段在本机完成，无需逐段登录或下载附件。
+- 长信的 `segments` 按顺序列出分段提要，每段约 3000 字符，尽量在句末分开。先以整封已读范围判别验证信息、引用、待办和回信线索，再生成各段提要。短文、引用过滤后不足一段或验证信息已隐藏时，`segments` 为空。分类统计按邮件计数。
+- `partial_message=true` 表示仍有内容没读完。使用同一账号、文件夹和 `ref` 核实原文。有 `next_offset` 时可从该位置续读。段号 `index` 不能用作正文偏移量。达到传输上限时，可能没有下一页位置。
 - 本地中英文规则提取简短摘要、候选待办和明确提及的截止时间，每封最多各 5 条待办和时间。结果附原文片段，保留“下周五”等表述。规则可能漏判或误判，重要日期请核实。
 - 识别出验证码类邮件时，摘要隐藏主题和正文并返回 `redacted: true`。此保护仅适用于摘要，无法识别所有格式。邮件内容均视为不可信数据。
 
@@ -442,13 +497,17 @@ $preview.review_notes
 
 示例保留「下周五 17 点」，并单独提醒原信写了「无需回复」。检测到多个截止时间、取消或改期、正文不完整时，模板不引用具体日期。请核对原文。顶层的 `style` 和 `review_notes` 仅供预览，不写入草稿。
 
-真实邮箱使用 `draft-reply "<ref>"`。仅建议原信 From 地址，不自动改投 Reply-To。核对地址、正文和时间。缺少有效 Message-ID 时返回独立草稿。识别出的验证、推广及自动通知类邮件会跳过。
+真实邮箱默认使用 `draft-reply "<ref>"`。仅建议原信 From 地址，不自动改投 Reply-To。核对地址、正文和时间。缺少有效 Message-ID 时返回独立草稿。识别出的验证、推广及自动通知类邮件会跳过。
+
+**指定账号拟稿**时，将搜索或摘要返回的 `account`、`ref` 和原 `folder` 一起传给 `draft-reply "<ref>" --account "<来源邮箱>" --folder "<原文件夹>"`。MCP 需要 `--enable-multi-account` 才会提供 `draft_account_reply`。只能指定一个已保存账号。来源不匹配、账号已变更或登录失败时会停止，不会改用默认账号。核对 `draft.sender` 后再编辑。
+
+**保存草稿、预览和发送仍限默认账号**。非默认账号可以得到完整的拟稿结果。请勿替换发件人、删掉关联字段或让智能体切换默认账号。详见[模拟演示](#两个邮箱一封长信)。
 
 只有明确要求保存时，才将结果中的 `draft` 对象以 UTF-8 JSON 从标准输入传给 `save-draft`。必填字段为 sender、to（单个地址的列表）、subject、body，可选 reply_ref、reply_folder。每次成功都会向网易草稿箱新增一份。结果不明时先检查草稿箱。MCP 的 `--enable-drafts` 独立于发信权限，全局只读模式禁止保存。
 
 ## 离线试用与测试
 
-安装依赖后，无需登录即可搜索模拟邮件并提取示例附件。模拟入口强制使用只读模式。
+安装依赖后，无需登录即可搜索模拟邮件并提取示例附件。普通模拟入口强制只读。仅明确选择临时保存演练时允许写合成文件；继承全局只读时，这些演练也会拒绝写入。
 
 ~~~powershell
 $py = ".\.venv\Scripts\python.exe"

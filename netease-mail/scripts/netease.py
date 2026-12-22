@@ -29,6 +29,7 @@ from imapclient.response_parser import parse_response
 from mail_reader import (
     BATCH_SECTION,
     MAX_SECTION,
+    MAX_UID,
     MESSAGE_ID,
     MailError,
     checked,
@@ -86,13 +87,13 @@ def connection(account=None):
     except ssl.SSLError:
         raise MailError("TLS 连接或证书验证失败，请检查系统时间和网络。") from None
     except (TimeoutError, OSError, imaplib.IMAP4.abort):
-        raise MailError(f"连接 {host}:{IMAP_PORT} 超时或中断，请检查网络和代理能否访问 IMAP。") from None
+        raise MailError(f"连接 {host}:{service.imap_port} 超时或中断，请检查网络和代理能否访问 IMAP。") from None
     except imaplib.IMAP4.error:
         raise MailError("IMAP 请求被拒绝，请检查客户端访问权限。") from None
 
 
 def mailbox_name(folder):
-    if not folder.strip() or len(folder) > 512 or re.search(r"[\x00-\x1f\x7f]", folder):
+    if not isinstance(folder, str) or not folder.strip() or len(folder) > 512 or re.search(r"[\x00-\x1f\x7f]", folder):
         raise MailError("文件夹名称无效，请从 folders 的结果中选择。")
     if folder.upper() == "INBOX":
         return "INBOX"
@@ -135,9 +136,14 @@ def _selected(client, address, account, mailbox):
         client.select(mailbox, readonly=True),
         "只读打开文件夹失败，请检查文件夹名称和网易的客户端访问限制。",
     )
-    validity = client.response("UIDVALIDITY")[1][0]
-    if not validity or not validity.isdigit():
-        raise MailError("无法确认文件夹标识，请稍后重试。")
+    epoch = client.response("UIDVALIDITY")[1]
+    validity = epoch[0] if isinstance(epoch, (tuple, list)) and epoch else None
+    if (not isinstance(validity, bytes) or not re.fullmatch(rb"[1-9][0-9]{0,9}", validity)
+            or int(validity) > MAX_UID):
+        raise MailError("无法确认文件夹标识，请重新查询该文件夹。")
+    if (not info or not isinstance(info[0], bytes) or not re.fullmatch(rb"[0-9]{1,10}", info[0])
+            or int(info[0]) > MAX_UID):
+        raise MailError("服务器未返回有效的文件夹计数，请稍后重新查询。")
     # Preserve references from v1 for INBOX. A UID only identifies a message
     # within an account, folder and UIDVALIDITY epoch.
     scope = address.encode() + b"/" + validity
@@ -387,6 +393,13 @@ def _load_selected(item):
     return account
 
 
+def _identity(address):
+    """Only an omitted account may use the default. Pin credentials before opening IMAP."""
+    if address is None:
+        return credentials()
+    return _load_selected(_select_accounts([address], False)[0])
+
+
 def _received_time(row):
     value = row.get("received_at")
     if value:
@@ -437,15 +450,23 @@ def search_accounts(*, accounts=None, all_accounts=False, limit=5, cursor="", **
     )
 
 
+def _digest_chars(max_segments):
+    if type(max_segments) is not int or not 1 <= max_segments <= mail_digest.MAX_SEGMENTS:
+        raise MailError(f"每封邮件允许分析 1–{mail_digest.MAX_SEGMENTS} 段正文。")
+    return mail_digest.SEGMENT_CHARS * max_segments
+
+
 def digest_accounts(
-    *, accounts=None, all_accounts=False, unread=False, limit=5, cursor="", folder="INBOX", priority_first=False
+    *, accounts=None, all_accounts=False, unread=False, limit=5, cursor="", folder="INBOX", priority_first=False,
+    max_segments=mail_digest.MAX_SEGMENTS,
 ):
     """Build redacted digests per account, then rank the merged page by priority and receipt time."""
     if not isinstance(priority_first, bool) or not isinstance(unread, bool):
         raise MailError("priority_first 和 unread 参数须为布尔值。")
+    _digest_chars(max_segments)
     merged = _account_pages(
         digest, accounts=accounts, all_accounts=all_accounts, limit=limit, cursor=cursor,
-        folder=folder, unread=unread,
+        folder=folder, unread=unread, max_segments=max_segments,
     )
     return {
         **merged,
@@ -491,8 +512,9 @@ def read_many(refs, max_chars=2000, folder="INBOX"):
 
 def digest(
     unread=False, limit=mail_digest.DEFAULT_LIMIT, folder="INBOX", cursor="", priority_first=False,
-    *, _account=None,
+    *, max_segments=mail_digest.MAX_SEGMENTS, _account=None,
 ):
+    max_chars = _digest_chars(max_segments)
     if not isinstance(priority_first, bool):
         raise MailError("priority_first 参数须为布尔值。")
     if not isinstance(unread, bool):
@@ -516,9 +538,10 @@ def digest(
                     prefix,
                     refs[start : start + 10],
                     0,
-                    mail_digest.DIGEST_MAX_CHARS,
+                    max_chars,
                     show_to=show_to,
                     cap=BATCH_SECTION,
+                    for_summary=True,
                 )
             )
     result = mail_digest.build_digest(
@@ -534,45 +557,109 @@ def digest(
     return {**result, "next_cursor": page["next_cursor"]}
 
 
-def _receive(ref, index, folder, extract):
+def attachment_account(address=None, expected=None):
+    """Pin one identity per operation; an explicit account never falls back to the default."""
+    account = _identity(address)
+    if expected is not None and account[0].casefold() != expected.casefold():
+        raise MailError("原查询的账号已变化，请重新查询附件清单。")
+    return account
+
+
+def _receive(ref, index, folder, extract, account=None):
     parse_ref(ref)
     if type(index) is not int or not 1 <= index <= 50:
         raise MailError("附件编号须为 1–50。")
-    with inbox(folder=folder) as (client, prefix, _):
-        return mail_incoming.receive(client, prefix, ref, index, extract=extract)
+    mailbox_name(folder)
+    identity = attachment_account(account)
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
+        return identity[0], mail_incoming.receive(client, prefix, ref, index, extract=extract)
 
 
-def read_attachment(ref, index, folder="INBOX", offset=0, max_chars=8000):
-    if not 0 <= offset < 200000 or not 1 <= max_chars <= 30000:
+def read_attachment(ref, index, folder="INBOX", offset=0, max_chars=8000, *, account=None):
+    if type(offset) is not int or type(max_chars) is not int or not 0 <= offset < 200000 or not 1 <= max_chars <= 30000:
         raise MailError("附件文本偏移量或长度超出范围。")
-    part = _receive(ref, index, folder, True)
-    return {"folder": folder, **mail_incoming.text_page(part, offset, max_chars)}
+    address, part = _receive(ref, index, folder, True, account)
+    return {**({"account": address} if account is not None else {}),
+            "folder": folder, **mail_incoming.text_page(part, offset, max_chars)}
 
 
 def download_attachment(ref, index, directory, folder="INBOX"):
     if mail_sender.read_only():
         raise MailError("当前为全局只读模式，禁止写入附件。")
     root = mail_incoming.attachment_root(directory)
-    part = _receive(ref, index, folder, False)
+    _, part = _receive(ref, index, folder, False)
     return {"folder": folder, **mail_incoming.save(part, root)}
 
 
-def list_attachments(refs, folder="INBOX"):
+def search_attachments(
+    *, name="", kind="", min_kib=None, max_kib=None, sender="", subject="", unread=False,
+    since="", before="", limit=10, cursor="", folder="INBOX", account=None,
+    _expected=None, _include_source=False,
+):
+    """Search one page of message headers and named parts in one read-only IMAP session."""
+    if any(not isinstance(v, str) or len(v) > 256 for v in (name, kind, subject, sender)):
+        raise MailError("名称、类型、主题和发件人筛选词最多 256 字符。")
+    if not isinstance(unread, bool) or type(limit) is not int or not 1 <= limit <= 10:
+        raise MailError("unread 须为布尔值，每页可检查 1–10 封匹配邮件。")
+    if not isinstance(cursor, str) or len(cursor) > 64 or "-" in cursor:
+        raise MailError("请使用原附件搜索返回的翻页标识。")
+    if any(v is not None and (type(v) is not int or not 0 <= v <= 999999999) for v in (min_kib, max_kib)):
+        raise MailError("附件大小须为非负整数 KiB。")
+    if min_kib is not None and max_kib is not None and min_kib > max_kib:
+        raise MailError("最小附件大小不能超过最大值。")
+    key = name.strip().casefold()
+    fmt = kind.strip().casefold().removeprefix(".")
+    if (name and not key) or (kind and not re.fullmatch(r"[\w+.-]+(?:/[\w+.-]+)?", fmt)):
+        raise MailError("请指定有效附件名、单个扩展名或完整 MIME 类型，例如 pdf 或 application/pdf。")
+    mailbox_name(folder)
+    args = criteria(unread, since, before, False)
+    identity = attachment_account(account, _expected)
+    scope = ["attachments", key, fmt, min_kib, max_kib, account is not None]
+    with inbox(account=identity, folder=folder) as (client, prefix, total):
+        page = search_page(
+            client, prefix, total, args, sender, subject, limit, cursor, cursor_scope=scope,
+        )
+        messages = {msg["ref"]: msg for msg in page["messages"]}
+        listing = mail_incoming.inventory(client, prefix, list(messages))
+    rows = []
+    for item in listing["attachments"]:
+        if mail_incoming.matches(item, key, fmt, min_kib, max_kib):
+            msg = messages[item["ref"]]
+            rows.append({
+                **item, "sender": msg["from"], "subject": msg["subject"],
+                "received_at": msg.get("received_at") or "", "unread": msg["unread"],
+            })
+    return {
+        **({"account": identity[0]} if account is not None or _include_source else {}),
+        "folder": folder, "attachments": rows, "count": len(rows), "message_count": len(messages),
+        "scanned": page["scanned"], "missing": page["missing"], "next_cursor": page["next_cursor"],
+        "errors": listing["errors"], "failed": listing["failed"], "truncated_refs": listing["truncated_refs"],
+        "partial": bool(page["missing"] or listing["failed"] or listing["truncated_refs"]),
+    }
+
+
+def list_attachments(refs, folder="INBOX", *, account=None):
     mail_incoming.validate_batch(refs)
     for ref in refs:
         parse_ref(ref)
-    with inbox(folder=folder) as (client, prefix, _):
-        return {"folder": folder, **mail_incoming.inventory(client, prefix, refs)}
+    mailbox_name(folder)
+    identity = attachment_account(account)
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
+        listing = mail_incoming.inventory(client, prefix, refs)
+    return {**({"account": identity[0]} if account is not None else {}), "folder": folder, **listing}
 
 
-def download_attachments(selections, directory, folder="INBOX"):
+def download_attachments(selections, directory, folder="INBOX", *, account=None, _expected=None, _progress=None):
     if mail_sender.read_only():
         raise MailError("当前为全局只读模式，禁止写入附件。")
     items = mail_incoming.parse_selections(selections)
     root = mail_incoming.attachment_root(directory)
-    with inbox(folder=folder) as (client, prefix, _):
-        parts = mail_incoming.receive_batch(client, prefix, items)
-    return {"folder": folder, **mail_incoming.save_batch(parts, root)}
+    mailbox_name(folder)
+    identity = attachment_account(account, _expected)
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
+        parts = mail_incoming.receive_batch(client, prefix, items, _progress)
+    return {**({"account": identity[0]} if account is not None else {}),
+            "folder": folder, **mail_incoming.save_batch(parts, root, _progress)}
 
 
 def check_smtp():
@@ -645,15 +732,18 @@ def send_mail(
     return mail_sender.submit(account, message, confirmation, payloads)
 
 
-def draft_reply(ref, folder="INBOX", style: mail_reply.Style = "polite"):
+def draft_reply(ref, folder="INBOX", style: mail_reply.Style = "polite", *, account=None):
     """Prepare editable reply fields only. No APPEND, tickets or SMTP."""
     if style not in mail_reply.STYLES:
         raise MailError("草稿风格请选择 formal、concise 或 polite。")
     parse_ref(ref)
-    account = credentials()
-    with inbox(account=account, folder=folder) as (client, prefix, _):
+    mailbox_name(folder)
+    identity = _identity(account)
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
         uid = parse_ref(ref, prefix)
-        row = read_messages(client, prefix, [ref], 0, 3000, cap=BATCH_SECTION)[0]
+        row = read_messages(
+            client, prefix, [ref], 0, _digest_chars(mail_digest.MAX_SEGMENTS), cap=BATCH_SECTION, for_summary=True,
+        )[0]
         if not row["ok"]:
             raise MailError(row["error"])
         info = mail_digest.summarize_message(row, row)
@@ -673,7 +763,7 @@ def draft_reply(ref, folder="INBOX", style: mail_reply.Style = "polite"):
         if len(origins) != 1 or origins[0].defects or len(origins[0].addresses) != 1:
             raise MailError("原信发件地址不明确，请人工核实。")
         dest = mail_providers.address(origins[0].addresses[0].addr_spec)
-        if dest.lower() == account[0].lower() or re.match(
+        if dest.lower() == identity[0].lower() or re.match(
             r"^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer-daemon)(?:[+@])", dest, re.IGNORECASE
         ):
             raise MailError("不为自己或无人接收的地址拟回复。")
@@ -683,7 +773,7 @@ def draft_reply(ref, folder="INBOX", style: mail_reply.Style = "polite"):
     subject = re.sub(r"[\u202a-\u202e\u2066-\u2069]", "", subject)
     body, notes = mail_reply.render(info, row.get("body") or "", style)
     draft = {
-        "sender": account[0],
+        "sender": identity[0],
         "to": [dest],
         "subject": "Re: " + (subject or "来信")[:196],
         "body": body,
@@ -691,6 +781,8 @@ def draft_reply(ref, folder="INBOX", style: mail_reply.Style = "polite"):
     if threaded:
         draft.update(reply_ref=ref, reply_folder=folder)
     return {
+        "account": identity[0],
+        "folder": folder,
         "draft": draft,
         "style": style,
         "review_notes": notes,
@@ -823,6 +915,7 @@ def main():
     sub.add_parser("preview", help="从标准输入预览 JSON 邮件，不发信").set_defaults(action=compose)
     draft = sub.add_parser("draft-reply", help="只读拟回复，不保存、不发送")
     draft.add_argument("ref")
+    draft.add_argument("--account", action="append", help="单个已保存的来源邮箱，不切换默认账号")
     draft.add_argument("--folder", default="INBOX")
     draft.add_argument("--style", choices=mail_reply.STYLES, default="polite", help="正式、简洁或礼貌（默认）")
     draft.set_defaults(action=draft_reply)
@@ -835,15 +928,23 @@ def main():
     sub.add_parser("folders", help="列出可用的文件夹").set_defaults(action=list_folders)
     s = sub.add_parser("search", help="按收件日期、发件人、主题筛选邮件头")
     s.set_defaults(action=search)
-    s.add_argument("--unread", action="store_true", help="只查未读")
+    files = sub.add_parser("search-attachments", help="按文件名、类型、大小和邮件头只读查找附件")
+    files.set_defaults(action=search_attachments)
+    files.add_argument("--name", default="", help="附件名包含的文字")
+    files.add_argument("--kind", default="", help="一个扩展名或完整 MIME 类型，例如 .pdf 或 text/csv")
+    files.add_argument("--min-kib", type=int, help="最小编码大小，含边界，单位 KiB")
+    files.add_argument("--max-kib", type=int, help="最大编码大小，含边界，单位 KiB")
+    files.add_argument("--limit", type=int, default=10, help="每页最多 1–10 封匹配邮件，默认 10")
+    for command in (s, files):
+        command.add_argument("--unread", action="store_true", help="只查未读")
+        command.add_argument("--since", default="", help="起始收件日期，含当天 YYYY-MM-DD")
+        command.add_argument("--before", default="", help="截止收件日期，不含当天 YYYY-MM-DD")
+        command.add_argument("--sender", default="", help="发件人名称或地址子串")
+        command.add_argument("--subject", default="", help="主题子串")
+        command.add_argument("--cursor", default="", help="上次同条件搜索的 next_cursor")
     s.add_argument("--flagged", action="store_true", help="只查标星邮件")
-    s.add_argument("--since", default="", help="起始收件日期，含当天 YYYY-MM-DD")
-    s.add_argument("--before", default="", help="截止收件日期，不含当天 YYYY-MM-DD")
-    s.add_argument("--sender", default="", help="发件人名称或地址子串")
     s.add_argument("--recipient", default="", help="收件人或抄送人名称、地址子串")
-    s.add_argument("--subject", default="", help="主题子串")
     s.add_argument("--body", default="", help="正文关键词，每页最多检查 20 封候选正文")
-    s.add_argument("--cursor", default="", help="上次搜索的 next_cursor")
     s.add_argument("--limit", type=int, default=10, help="默认账号 1–50 封，指定账号时每账号 1–10 封")
     r = sub.add_parser("read", help="读取单封邮件的正文和附件名")
     r.set_defaults(action=read)
@@ -867,6 +968,10 @@ def main():
             "--all-accounts", action="store_true", default=argparse.SUPPRESS, help="查全部已保存账号，最多 5 个"
         )
     d.add_argument("--priority-first", action="store_true", help="仅在当前页按阅读优先级排序")
+    d.add_argument(
+        "--max-segments", type=int, default=mail_digest.MAX_SEGMENTS,
+        help=f"每封分析 1–{mail_digest.MAX_SEGMENTS} 段，每段约 {mail_digest.SEGMENT_CHARS} 字符，默认取上限",
+    )
     d.add_argument("--unread", action="store_true", help="只汇总未读邮件")
     d.add_argument("--cursor", default="", help="原筛选条件下上一页返回的 next_cursor")
     d.add_argument(
@@ -892,13 +997,19 @@ def main():
     collect.set_defaults(action=download_attachments)
     collect.add_argument("selections", nargs="+", help="清单返回的 1–10 个 selection")
     collect.add_argument("--directory", required=True, help="已有专用目录的绝对路径")
-    for command in (s, r, batch, d, extract, download, inventory, collect):
+    for command in (extract, inventory, collect, files):
+        command.add_argument("--account", default=None, help="原搜索结果的已保存邮箱；不改变默认账号")
+    for command in (s, r, batch, d, extract, download, inventory, collect, files):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     params = vars(parser.parse_args())
     if "accounts" in params or "all_accounts" in params:
         params["action"] = {search: search_accounts, digest: digest_accounts}[params["action"]]
     elif params["action"] is read and "account" in params:
         params["action"] = read_account
+    elif params["action"] is draft_reply and params["account"] is not None:
+        if len(params["account"]) != 1:
+            parser.error("拟回复只能指定一个来源邮箱。")
+        params["account"] = params["account"][0]
     result = run(**params)
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     print(json.dumps(result, ensure_ascii=False))

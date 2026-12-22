@@ -3,7 +3,7 @@
 import re
 from typing import Literal, get_args
 
-from mail_digest import strip_quotes
+from mail_digest import INHERITED_SUBJECT, strip_quotes
 
 Style = Literal["formal", "concise", "polite"]
 STYLES = get_args(Style)
@@ -15,11 +15,11 @@ _NO_REPLY = re.compile(
 )
 _INVITE = re.compile(
     r"会议邀请|日程邀请|面试邀请|邀请.{0,12}(?:参加|出席)|请.{0,8}(?:参会|出席)"
+    r"|(?:回复|回信|确认)\s*(?:确认)?\s*是否(?:能|可以)?(?:参加|参会|出席)"
     r"|\b(?:meeting invit(?:e|ation)|calendar invitation|rsvp|please attend)\b", re.I
 )
 _CANCELLED = re.compile(r"取消|作废|延期|改期|\b(?:cancell?ed|postponed|rescheduled)\b", re.I)
 _SUBMIT = re.compile(r"提交|报送|上传|\b(?:submit|upload)\b", re.I)
-_INHERITED = re.compile(r"^(?:re|fwd?|回复|转发)\s*[:：]", re.I)
 
 # Keep free-form instructions, links and quoted text out of the suggested body.
 _TEXT = {
@@ -50,10 +50,13 @@ _TEXT = {
 def render(info: dict, body: str, style: Style) -> tuple[str, list[str]]:
     fresh, _ = strip_quotes(body)
     subject = info["subject"]
-    text = fresh if _INHERITED.match(subject) else f"{subject}\n{fresh}"
+    text = fresh if INHERITED_SUBJECT.match(subject) else f"{subject}\n{fresh}"
     notes = []
-    if _NO_REPLY.search(text):
+    signal = info.get("reply_signal", {})
+    if _NO_REPLY.search(text) or any(e["kind"] == "waiver" for e in signal.get("evidence", [])):
         notes.append("原信可能注明无需回复，请先确认是否需要回信。")
+    elif signal.get("status") == "review" and signal.get("evidence"):
+        notes.append("回信要求可能有条件或指定了其他渠道，请核对后再决定是否回复。")
     dates = info["deadlines"]
     if len(dates) > 1:
         notes.append("原信提到多个截止时间，请核对各自对应的事项。")

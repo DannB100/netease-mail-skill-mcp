@@ -21,6 +21,15 @@ def decode_bytes(data: bytes, charset: str = "", partial=False) -> str:
         charset = "gb18030"
     if data.startswith(b"\xef\xbb\xbf"):
         charset = "utf-8-sig"
+    elif charset in ("iso-8859-1", "latin1", "latin-1", "windows-1252") and not data.isascii():
+        # Some mailers label UTF-8 Chinese as a Western single-byte fallback.
+        # Prefer it only if decoding succeeds AND actually yields CJK text.
+        try:
+            candidate = codecs.getincrementaldecoder("utf-8")().decode(data, final=not partial)
+            if re.search(r"[\u3400-\u9fff]", candidate):
+                return candidate
+        except UnicodeDecodeError:
+            pass
     for encoding in (charset, "utf-8", "gb18030"):
         if encoding and re.fullmatch(r"[a-z0-9._-]{1,48}", encoding):
             try:
@@ -98,7 +107,7 @@ class Section:
     size: int
 
 
-def body_plan(structure, attachments=None):
+def body_plan(structure, attachments=None, *, name_limit=50):
     """Return preferred body sections and names. Never descend into attached messages."""
     names = []
 
@@ -121,8 +130,9 @@ def body_plan(structure, attachments=None):
         attached = bool(disp and disp[0].upper() == b"ATTACHMENT")
         name = parameter(disp[1] if disp and len(disp) > 1 else None, "filename")
         name = name or parameter(params, "name")
-        if name and len(names) < 50:
-            names.append(clean_line(decode_words(name), 256))
+        if name and len(names) < name_limit:
+            decoded = decode_words(name)
+            names.append(clean_line(decoded, 256))
             if attachments is not None:
                 # Preserve the public name order. Only leaf parts may be fetched.
                 leaf = not multipart and kind != b"MESSAGE" and len(node) >= 7
@@ -130,6 +140,7 @@ def body_plan(structure, attachments=None):
                     {
                         "index": len(names),
                         "name": names[-1],
+                        "invalid_name": len(decoded) > 256 or bool(re.search(r"[\x00-\x1f\x7f-\x9f]", decoded)),
                         "content_type": (kind + b"/" + subtype).decode("ascii", "replace").lower(),
                         "encoded_bytes": node[6] if leaf and isinstance(node[6], int) else None,
                         "number": (number or "1") if leaf else None,
@@ -226,6 +237,13 @@ class VisibleText(HTMLParser):
         super().__init__()
         self.parts = []
         self.hidden = []
+        self.quote_tag = None
+        self.quote_depth = 0
+        self.blocks = [(False, self.parts)]
+
+    def _switch_block(self, quoted):
+        self.parts = []
+        self.blocks.append((quoted, self.parts))
 
     def handle_starttag(self, tag, attrs):
         if self.hidden:
@@ -244,6 +262,16 @@ class VisibleText(HTMLParser):
             if tag not in self.VOID:
                 self.hidden.append(tag)
             return
+        classes = (attrs.get("class") or "").lower().split()
+        if tag == self.quote_tag:
+            self.quote_depth += 1
+        elif not self.quote_tag and (
+            tag == "blockquote"
+            or (tag in ("div", "section") and {"gmail_quote", "yahoo_quoted"} & set(classes))
+        ):
+            self.quote_tag = tag
+            self.quote_depth = 1
+            self._switch_block(True)
         if tag in self.BLOCKS:
             self.parts.append("\n")
 
@@ -251,7 +279,13 @@ class VisibleText(HTMLParser):
         if self.hidden:
             if self.hidden[-1] == tag:
                 self.hidden.pop()
-        elif tag in self.BLOCKS:
+            return
+        if tag == self.quote_tag:
+            self.quote_depth -= 1
+            if not self.quote_depth:
+                self.quote_tag = None
+                self._switch_block(False)
+        if tag in self.BLOCKS:
             self.parts.append("\n")
 
     def handle_data(self, data):
@@ -259,7 +293,7 @@ class VisibleText(HTMLParser):
             self.parts.append(data)
 
 
-def body_text(section, raw):
+def body_text(section, raw, *, quoted_lines=None):
     partial = len(raw) < section.size
     if section.encoding == b"BASE64":
         encoded = b"".join(raw.split())
@@ -274,6 +308,19 @@ def body_text(section, raw):
     if section.html:
         parser = VisibleText()
         parser.feed(text)
-        parser.close()
-        text = "".join(parser.parts)
-    return "\n".join(line.strip() for line in text.replace("\x00", "").splitlines() if line.strip())
+        # On a capped fetch the final tag or comment may still be open.
+        # HTMLParser.close() can flush that unfinished markup as visible text.
+        if not partial:
+            parser.close()
+        blocks = parser.blocks
+    else:
+        blocks = [(False, [text])]
+    # Keep all visible text for read/search. Only summaries need the line
+    # numbers of HTML quotations, which would otherwise lose their context.
+    lines = []
+    for quoted, parts in blocks:
+        start = len(lines)
+        lines.extend(line.strip() for line in "".join(parts).replace("\x00", "").splitlines() if line.strip())
+        if quoted and quoted_lines is not None:
+            quoted_lines.update(range(start, len(lines)))
+    return "\n".join(lines)

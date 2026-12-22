@@ -40,9 +40,33 @@ class ReleaseTests(unittest.TestCase):
             skill = home / "skills" / "netease-mail"
             self.assertEqual((skill / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
             self.assertIn(b"delivery-check", run(skill / "scripts/netease.py", "--help"))
+            self.assertIn(b"--account", run(skill / "scripts/netease.py", "search-attachments", "--help"))
+            files = json.loads(run(
+                "tests/offline.py", "search-attachments", "--account", "demo@126.com",
+                "--kind", "text/csv", "--min-kib", "0", "--max-kib", "1",
+            ))
+            self.assertEqual([f["name"] for f in files["attachments"]], ["课程安排.csv"])
+            self.assertNotIn("模拟教室", str(files))
             digest = json.loads(run("tests/offline.py", "digest", "--unread", "--limit", "3"))
             self.assertEqual(digest["count"], 3)
+            self.assertEqual(digest["messages"][1]["reply_signal"]["status"], "not_requested")
             self.assertEqual(digest["messages"][1]["deadlines"][0]["mention"], "下周五 17 点")
+            args = ["tests/offline.py", "--long-demo"]
+            course, = json.loads(run(*args, "digest", "--account", "demo@126.com"))["messages"]
+            self.assertEqual(len(course["segments"]), 2)
+            draft = json.loads(run(*args, "draft-reply", course["ref"], "--account", course["account"]))
+            self.assertEqual(draft["draft"]["sender"], "demo@126.com")
+            self.assertIn("周四 18:00", draft["draft"]["body"])
+            self.assertFalse(draft["sent"] or draft["saved"])
+            # Use an independent synthetic-only process for the opt-in disposable save.
+            rehearsal = json.loads(subprocess.check_output(
+                [sys.executable, "-X", "utf8", "tests/offline.py", "organizer-check"],
+                cwd=src, env={**env, "NETEASE_MAIL_READ_ONLY": "0"}, timeout=30,
+            ))
+            self.assertEqual((rehearsal["saved"], rehearsal["failed"]), (1, 0))
+            self.assertEqual(rehearsal["files"][0]["original"], "课程安排.csv")
+            self.assertTrue(rehearsal["files"][0]["content_ok"])
+            self.assertNotEqual(rehearsal["files"][0]["saved_name"], "课程安排.csv")
             rebuilt = root / "rebuilt.zip"
             self.assertEqual(build(src, rebuilt), build(ROOT, root / "reference.zip"))
 

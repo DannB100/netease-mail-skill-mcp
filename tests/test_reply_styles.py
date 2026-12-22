@@ -105,6 +105,18 @@ class ReplyStyleTests(unittest.TestCase):
         self.assertEqual(len({res["draft"]["body"] for res in notice_res}), 3)
         self.assert_no_save_or_send()
 
+    def test_html_quoted_requests_do_not_change_new_draft(self):
+        self.box[3] = threaded(3, sample(
+            "Re[2]: 会议邀请", "", "<blockquote>请于周五前回复会议邀请。</blockquote>"
+            "<div>Please don’t reply to this email.</div>"
+        ))
+        result = mail.draft_reply(self.refs[3])
+        self.assertFalse(result["todos"] or result["deadlines"])
+        self.assertIn("无需回复", str(result["review_notes"]))
+        self.assertNotIn("周五", result["draft"]["body"])
+        self.assertNotIn("邀请", result["draft"]["body"])
+        self.assert_no_save_or_send()
+
     def test_unknown_style_rejected_without_network(self):
         ref = self.refs[3]
         self.imap.reset_mock()
