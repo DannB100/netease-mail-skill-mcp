@@ -275,6 +275,16 @@ class EntryPointTests(unittest.TestCase):
                     self.assertNotIn("download_account_attachments",tools)
                     self.assertNotIn("download_attachments",tools)
                 else:
+                    headers = await call("search_mail")
+                    refs = [m["ref"] for m in headers["messages"]]
+                    listing = await call("list_attachments", refs=refs)
+                    self.assertEqual(len(listing["attachments"]), 3)
+                    choices = [part["selection"] for part in listing["attachments"]]
+                    batch = await call("download_attachments", selections=choices)
+                    self.assertEqual((batch["saved"], batch["failed"]), (3, 0))
+                    paths = [Path(item["saved_as"]) for item in batch["results"]]
+                    self.assertEqual(len({path.parent for path in paths}), 3)
+                    self.assertEqual(len({path.read_bytes() for path in paths}), 3)
                     tool = tools["download_account_attachments"]
                     self.assertFalse(tool.annotations.readOnlyHint)
                     self.assertEqual(set(tool.inputSchema["properties"]), {"account","selections","folder"})

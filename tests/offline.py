@@ -35,21 +35,29 @@ def main():
     notice.header = b"Message-ID: <inbox-9@example.org>\r\n" + notice.header
     box[7].header = b"Message-ID: <inbox-7@example.org>\r\nIn-Reply-To: <demo-9@example.org>\r\n" + box[7].header
     box[1].header = b"Message-ID: <inbox-1@example.org>\r\n" + box[1].header
-    def text_file(message, name, text):
-        encoded = base64.b64encode(text.encode())
+    def demo_file(message, name, data):
+        encoded = base64.b64encode(data)
+        mime = {".txt": b"plain", ".md": b"markdown", ".csv": b"csv"}[Path(name).suffix]
         message.structure = (
             message.structure.replace(b"12582912", str(len(encoded)).encode())
             .replace(literal("合同.pdf".encode()), literal(name.encode()))
-            .replace(b'"application" "pdf"', b'"application" "octet-stream"')
+            .replace(b'"application" "pdf"', b'"text" "' + mime + b'"')
+            .replace(b' NIL ("attachment"', b' 1 NIL ("attachment"')
         )
         message.sections[b"2"] = encoded
+        message.size = len(message.header) + sum(map(len, message.sections.values()))
         return message
 
-    text_file(notice, "提交说明.txt", "模拟附件：请于周五前提交项目报告。")
-    second = text_file(sample("课程安排", "周五下午上课。请回信确认是否参加。", received=date(2026, 9, 3)),
-                       "课程安排.csv", "日期,地点\n周五,模拟教室")
+    # The generic fake inbox advertises a large PDF with no payload so tests
+    # catch accidental downloads. Every selectable demo item needs real bytes.
+    demo_file(notice, "提交说明.txt", "模拟附件：请于周五前提交项目报告。".encode())
+    demo_file(box[7], "周报模板.md", "# 本周进展\n\n- 已完成\n- 下周计划".encode())
+    demo_file(box[1], "提交说明.txt", "模拟附件：请核对合同交付日期。".encode())
+    second = demo_file(sample("课程安排", "周五下午上课。请回信确认是否参加。", received=date(2026, 9, 3)),
+                       "课程安排.csv", "日期,地点\n周五,模拟教室".encode())
     sent = sample_box()
     for uid, message in sent.items():
+        demo_file(message, "已发说明.txt", f"模拟附件：第 {uid} 份说明。".encode())
         message.header = (
             f"Message-ID: <demo-{uid}@example.org>\r\nTo: test@example.org\r\n".encode()
             + message.header.replace(b"test@example.org", b"demo@163.com")
