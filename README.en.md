@@ -8,7 +8,7 @@ The MCP server starts with read-only tools. Cross-account access, draft storage,
 
 **v1.2.0** adds [cross-account digests](#inbox-digest), [pending reply checks](#checking-for-pending-replies) and a [conversation timeline](#conversation-timeline). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
-**v1.3.0-rc.1 local candidate.** The [attachment organizer](#organize-incoming-attachments) supports scoped search, filtering, previews and selected downloads. This document describes the candidate, not the older public download above. See the [changelog](CHANGELOG.md).
+**v1.3.0-rc.2 candidate** · Ask an agent to list this week's PDFs from a specific inbox or use the [attachment organizer](#organize-incoming-attachments) to review and save selected files. These features are in the candidate package and source tree. The top link points to the latest stable release. See the [changelog](CHANGELOG.md).
 
 ## Try a simulated inbox
 
@@ -21,9 +21,10 @@ python -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install -r requirements-skill.txt
 & $py -X utf8 tests\offline.py digest --unread --limit 3
+& $py -X utf8 tests\offline.py search-attachments --account demo@126.com --kind csv
 ~~~
 
-Look for the weekly report (周报) and its deadline (下周五 17 点, next Friday at 5 PM). The digest keeps the original wording. See the [contribution guide](CONTRIBUTING.md) and [MIT license](LICENSE).
+The weekly report (周报) has a deadline of next Friday at 5 PM and explicitly waives a reply. The second example finds 课程安排.csv in a separate simulated inbox without downloading it. See the [contribution guide](CONTRIBUTING.md) and [MIT license](LICENSE).
 
 ## Set up the Skill
 
@@ -124,6 +125,7 @@ Merge the `netease-mail` entry into the corresponding object and restart the cli
 | Inventory and read attachments from an explicit account | list_account_attachments, read_account_attachment | both multi-account and attachment opt-ins |
 | Save files from an explicit account | download_account_attachments | additionally requires --enable-account-downloads and --download-dir, with read-only off |
 | List attachments and extract text | list_attachments, read_attachment | `--enable-attachments` |
+| Find files by name, type, size and headers | search_attachments | `--enable-attachments` plus `--enable-multi-account` when specifying an account |
 | Save selected attachments | download_attachment, download_attachments | Also set `--download-dir` to an existing, dedicated local NTFS directory |
 | Send and reply | check_smtp, preview_mail, send_mail | `--enable-send` |
 | Attach files to outgoing mail | preview_mail, send_mail | Also set `--attachment-dir` to a separate existing directory |
@@ -155,7 +157,9 @@ Replace the reference with a search result and the number with its one-based att
 3. Click or press Space, or choose **全选本页** / **取消全选** (select/clear this page). Unsupported, over-limit and already saved items are skipped. Limit: ten parts, 25 MiB encoded combined, 15 MiB encoded and 10 MiB decoded per part. Choose a dedicated existing local NTFS directory, review account, original names and subfolders, then confirm. Files are not opened.
 4. Progress is per item, first receiving and checking, then saving. The report and rightmost column map each original name to its actual randomized path. **重试失败项** previews only failed selections again; successful files are not retried. Duplicate protection covers this window, including refreshed pages, not a new session or repeated CLI requests.
 
-**Rehearse without credentials or a network mailbox:**
+Choose **上一页** to query the previous page again. The detail field lets you select and copy long paths. Start a fresh query after changing filters.
+
+**Try the offline organizer**
 
 ~~~powershell
 python -X utf8 tests/offline.py organizer           # two simulated accounts, read-only
@@ -163,11 +167,17 @@ python -X utf8 tests/offline.py organizer-sandbox   # local saves, temporary dir
 python -X utf8 tests/offline.py organizer-check     # fetch from the synthetic second account and verify contents
 ~~~
 
-**Example agent workflow.** “List last week's PDFs in my school inbox” → enable `--enable-multi-account --enable-attachments`; search that address and date range with `search_accounts`, then pass up to ten refs from one account/folder to `list_account_attachments` and filter the returned metadata. Do not read the files. To read a selected item, use its original account, folder, ref and index with `read_account_attachment`. Only if the user asks to save, pass selected tokens to `download_account_attachments`: this also requires `--enable-account-downloads --download-dir "D:\MailDownloads"` at startup, with global read-only mode off. Never switch the default account or use another interface to bypass missing permissions.
+**Search for files directly**
+
+`search_attachments` searches one account and folder in one IMAP session per page. Combine `name` (substring), `kind` (one extension or full MIME type), `min_kib`, `max_kib`, `sender`, `subject`, `unread`, `since` and `before`. Only headers and structure are fetched. If you already have specific message references, use `list_attachments` or `list_account_attachments`.
+
+- `limit` sets the number of matching messages per page (1–10). `message_count` counts messages checked and `count` counts matching files. Follow `next_cursor` with unchanged filters even when the current page has no matches.
+- For `partial=true`, check `missing` for missing headers, `errors` for unreadable structures and `truncated_refs` for messages exceeding the 50 named parts inspected per message. Blocked items include an `error` instead of a `selection`.
+- Explicit accounts require `--enable-multi-account --enable-attachments`. Use the original `account`, `folder`, `ref` and `index` with `read_account_attachment`. Only on explicit request, pass selected values to `download_account_attachments`. This requires `--enable-account-downloads --download-dir "D:\MailDownloads"` at startup with global read-only mode off. Keep the original account and permissions.
 
 ~~~powershell
 $cli = ".\netease-mail\scripts\netease.py"
-python -X utf8 $cli search --account "demo@126.com" --since 2026-09-01 --before 2026-09-08
+python -X utf8 $cli search-attachments --account "demo@126.com" --kind pdf --since 2026-09-01 --before 2026-09-08
 python -X utf8 $cli list-attachments "<ref>" --account "demo@126.com"
 python -X utf8 $cli read-attachment "<ref>" 1 --account "demo@126.com"
 python -X utf8 $cli download-attachments "<selection>" --account "demo@126.com" --directory "D:\MailDownloads"

@@ -1,5 +1,12 @@
 # 更新记录 / Changelog
 
+## v1.3.0-rc.2 · 候选版 / Release candidate
+
+- 新增 `search_attachments` 与 `search-attachments`，与桌面整理器共用筛选条件。每页只登录一次，支持指定来源、筛选和分页，明确提示缺失和截断。
+- The organizer supports previous pages, scaled minimum dimensions and selectable paths. All sample inbox files can be saved in the disposable demo, including two with identical names.
+- 摘要和拟稿识别常见 HTML 引用块，避免把旧信的截止时间当成新要求。普通阅读和正文搜索保留引用内容。
+- Attachment searches reject cursors from other filters. Invalid or overlong original names cannot be selected for download.
+
 ## v1.3.0-rc.1 · 本地候选 / Local candidate
 
 - 附件整理：指定已保存账号而不改默认；组合名称、扩展名/MIME、收件日期与编码大小；全选本页、两阶段按件进度、原名对应实际路径、只重试失败项与本窗口去重。

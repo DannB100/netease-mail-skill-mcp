@@ -36,11 +36,12 @@ python -X utf8 ".\scripts\netease.py" read "<ref>" --offset 2000
 
 ## 收件附件
 
-- “只列某个已保存邮箱这周收到的 PDF”：用 search_accounts 限定具体账号和收件日期，将同一 account、folder 的最多 10 个 ref 交给 list_account_attachments，按名称／类型筛清单。不读正文或文件。两工具入口需按需同时开启 --enable-multi-account --enable-attachments；返回空页时检查原条件和 next_cursor。
+- “只列这周收到的 PDF”用 search_attachments 传 kind="pdf" 和收件日 since、before。可合用 name、min_kib、max_kib、subject、sender、unread，或 CLI `search-attachments --kind pdf --name 报告`。默认只查默认账号，用户指定其他邮箱时传单个 account。MCP 需 --enable-attachments，指定邮箱还需 --enable-multi-account。只列清单不读正文或附件内容。
+- limit 是每页匹配的邮件数（1–10）。空页也要看 next_cursor，保留原条件翻页。核对 missing、errors 和 truncated_refs（每封最多检查 50 个具名附件），有遗漏或没翻完时说明范围。已有指定邮件的 ref 时，按同一账号和文件夹分批调用 list_attachments 或 list_account_attachments。
 - “读其中第二份”：传回该项的 account、folder、ref、index 给 read_account_attachment；没有唯一匹配先问。CLI 的 list-attachments 和 read-attachment 用 --account ADDRESS。不同账号的 ref/selection 不可混用，改名或移动后重新获取。
 - “只把选定两份保存到本地”：传原账户、文件夹和选中 selection 给 download_account_attachments；须同时配好 --enable-multi-account --enable-attachments --download-dir 和额外的 --enable-account-downloads，且全局非只读。客户端不能指定路径。没有权限只说明限制，不能切换默认账号、放宽参数、改用 CLI 绕过。保存后逐项报告原名和实际路径。用户想自行整理时可打开本地附件整理器选择账号，勿替用户确认。
 
-- 用户要求列出或整理多封附件时，在默认账号同一文件夹中用 list_attachments 或 CLI list-attachments 传 1–10 个搜索结果的 ref，无须读取正文。核对 errors 和每项 error。清单只含元数据，不能保证内容可下载。
+- 核对每项 error，只有带 selection 的项可选。不要自行拼接 selection 或把文件名当作本地路径。
 - 仅在用户指定保存范围后，把对应 selection 原样传入 download_attachments 的 selections，或 CLI download-attachments "<selection>" --directory "<已有专用目录绝对路径>"。每批最多 10 个，编码后共 25 MiB，沿用原 folder。即使 ok 为假也要查看 results，报告各项原名、saved_as 或失败原因，勿整批重试。不要替用户操作确认窗口。
 
 - 只有用户要求查看附件内容或任务明确需要时，才使用 read_mail 返回的 attachments.index、相同的 ref 和 folder 调用 read_attachment。索引从 1 开始。多份附件无法确定目标时先澄清。

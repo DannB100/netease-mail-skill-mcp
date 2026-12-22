@@ -14,7 +14,7 @@
 | 找到提及项目验收的邮件，帮我拟一封回复。 | 可编辑的草稿，不自动保存或发送 |
 | 查查上次发出的邮件有没有回信。 | 按 Message-ID 核对已发送副本、关联邮件和可能的状态通知 |
 
-**v1.3.0-rc.1 本地候选**　[附件整理器](#批量整理收件附件)支持按账号和文件条件查找、预览和按需保存。本说明对应此候选包，不代表上方公开下载链接已更新。参见 [更新记录](CHANGELOG.md)。
+**v1.3.0-rc.2 候选版**　可以让智能体“找出这周学校邮箱收到的 PDF，只列清单”，也可以用[附件整理器](#批量整理收件附件)自己勾选。以下新功能可在本版源码或候选包中体验。顶部链接仍指向最新正式版。参见[更新记录](CHANGELOG.md)。
 
 ## 先用模拟邮箱试一试
 
@@ -27,9 +27,10 @@ python -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install -r requirements-skill.txt
 & $py -X utf8 tests\offline.py digest --unread --limit 3
+& $py -X utf8 tests\offline.py search-attachments --account demo@126.com --kind csv
 ~~~
 
-示例包含三封虚构邮件。可以在周报的 `deadlines` 中看到「下周五 17 点」。想连接自己的邮箱，请看[快速开始](#快速开始)。
+第一个示例中，周报要求「下周五 17 点」前提交，但无需回信。第二个示例在另一个模拟邮箱里找到「课程安排.csv」，只列文件信息。连接自己的邮箱请看[快速开始](#快速开始)。
 
 独立项目，与网易及相关学校无官方隶属关系。由 DannB100 以 [MIT 许可证](LICENSE) 发布源码。参阅[安全与隐私](SECURITY.md)和[参与开发](CONTRIBUTING.md)。
 
@@ -180,6 +181,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | list_account_attachments / read_account_attachment | list-attachments / read-attachment --account | 指定账号；须同时开启多账号和附件 |
 | download_account_attachments | download-attachments --account | 另须允许该账号保存，详见下方附件章节 |
 | list_attachments | list-attachments | 只列出最多 10 封信的附件信息，需 --enable-attachments |
+| search_attachments | search-attachments | 按文件条件和邮件头直接查清单，需 --enable-attachments，指定账号还需 --enable-multi-account |
 | download_attachments | download-attachments | 按邮件分目录批量保存，另需 --download-dir |
 
 ## 跨账号搜索
@@ -250,7 +252,9 @@ python -X utf8 $cli download-attachment "<ref>" 2 --directory "D:\MailDownloads"
 3. 单击或按空格勾选，或用「全选本页／取消全选」。不支持、超限或本窗口已成功保存的项目不会被再次选中。每批至多 10 件，合计编码后不超过 25 MiB；单件不超过 15 MiB 编码／10 MiB 解码。选已有本地 NTFS 专用目录，在预览核对账号、原名和邮件子目录后确认；不会自动打开文件。
 4. 进度按「核对并接收」「保存」分阶段按件显示。结果和表格最右列列出“附件原名 → 实际保存路径”，重名文件也不覆盖。核实报错后点「重试失败项」会再次要求预览确认。成功记录只保留在当前窗口内；重新启动或再次执行 CLI 下载会产生新副本。
 
-**不接邮箱先体验：**
+单击「上一页」会按原条件重新查询。窗口只记住翻页标识和本次保存记录。长路径可在底部详情栏选中复制。更改筛选条件后请重新查询。
+
+**用模拟邮箱练习**
 
 ~~~powershell
 python -X utf8 tests/offline.py organizer           # 两个模拟邮箱，仅查清单
@@ -258,11 +262,17 @@ python -X utf8 tests/offline.py organizer-sandbox   # 可练习保存，正常�
 python -X utf8 tests/offline.py organizer-check     # 自动取指定模拟账号附件，核对内容后清理
 ~~~
 
-**智能体怎么接：** “只列出学校邮箱这周收到的 PDF” → 同时启用 `--enable-multi-account --enable-attachments`；先用 `search_accounts` 筛选指定地址和收件日，再把同一 `account`、`folder` 的最多 10 个 `ref` 交给 `list_account_attachments`，按名称或类型挑选；不读附件。用户说“读第二份”时用原账号、原文件夹、该项的 `ref/index` 调 `read_account_attachment`。仅当用户要求本地保存时，才把选中的 `selection` 交给 `download_account_attachments`；它还需要启动时额外传 `--enable-account-downloads --download-dir "D:\MailDownloads"` 且未设置全局只读。不要为绕过权限切换默认账号或改用其他工具。所有账号均用演示占位地址替换，不要把授权码传给工具。
+**直接查附件**
+
+`search_attachments` 一次只查一个邮箱和文件夹。可传 `name`（文件名子串）、`kind`（单个扩展名或完整 MIME）、`min_kib`、`max_kib`、`sender`、`subject`、`unread`、`since` 和 `before`。一次登录即可完成一页搜索，不读正文或附件内容。已知具体邮件时也可传 `ref` 列表给 `list_attachments` 或 `list_account_attachments`。
+
+- `limit` 限制的是每页匹配的邮件数，取值 1–10。`message_count` 是本页检查附件的邮件数，`count` 是匹配附件数。`next_cursor` 非空时，即使本页没有匹配项，也可保留原条件继续查。
+- `partial=true` 时核对 `missing`（缺失邮件头数）、`errors`（不可读的结构）和 `truncated_refs`（只检查前 50 个具名附件的邮件）。带 `error` 的文件没有可用的 `selection`。
+- 查指定邮箱需要 `--enable-multi-account --enable-attachments`。读取时把返回的 `account`、`folder` 和选中项的 `ref`、`index` 传给 `read_account_attachment`。仅当用户要求保存时，才把选中的 `selection` 交给 `download_account_attachments`。还需在启动时额外指定 `--enable-account-downloads --download-dir "D:\MailDownloads"`，且全局只读模式未启用。保持原账号和权限，切勿把授权码传给工具。
 
 ~~~powershell
 $cli = ".\netease-mail\scripts\netease.py"
-python -X utf8 $cli search --account "demo@126.com" --since 2026-09-01 --before 2026-09-08
+python -X utf8 $cli search-attachments --account "demo@126.com" --kind pdf --since 2026-09-01 --before 2026-09-08
 python -X utf8 $cli list-attachments "<ref>" --account "demo@126.com"
 python -X utf8 $cli read-attachment "<ref>" 1 --account "demo@126.com"
 python -X utf8 $cli download-attachments "<selection>" --account "demo@126.com" --directory "D:\MailDownloads"

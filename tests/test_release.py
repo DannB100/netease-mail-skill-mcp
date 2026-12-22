@@ -40,6 +40,13 @@ class ReleaseTests(unittest.TestCase):
             skill = home / "skills" / "netease-mail"
             self.assertEqual((skill / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
             self.assertIn(b"delivery-check", run(skill / "scripts/netease.py", "--help"))
+            self.assertIn(b"--account", run(skill / "scripts/netease.py", "search-attachments", "--help"))
+            files = json.loads(run(
+                "tests/offline.py", "search-attachments", "--account", "demo@126.com",
+                "--kind", "text/csv", "--min-kib", "0", "--max-kib", "1",
+            ))
+            self.assertEqual([f["name"] for f in files["attachments"]], ["课程安排.csv"])
+            self.assertNotIn("模拟教室", str(files))
             digest = json.loads(run("tests/offline.py", "digest", "--unread", "--limit", "3"))
             self.assertEqual(digest["count"], 3)
             self.assertEqual(digest["messages"][1]["reply_signal"]["status"], "not_requested")
