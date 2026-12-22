@@ -15,6 +15,7 @@ _NO_REPLY = re.compile(
 )
 _INVITE = re.compile(
     r"会议邀请|日程邀请|面试邀请|邀请.{0,12}(?:参加|出席)|请.{0,8}(?:参会|出席)"
+    r"|(?:回复|回信|确认)\s*(?:确认)?\s*是否(?:能|可以)?(?:参加|参会|出席)"
     r"|\b(?:meeting invit(?:e|ation)|calendar invitation|rsvp|please attend)\b", re.I
 )
 _CANCELLED = re.compile(r"取消|作废|延期|改期|\b(?:cancell?ed|postponed|rescheduled)\b", re.I)

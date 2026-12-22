@@ -391,7 +391,7 @@ class MultiAccountSearchTests(unittest.TestCase):
     def test_digest_incomplete_and_empty_mailboxes(self):
         self.boxes["imap.163.com"] = {1: sample("长信", "内容" * 1700)}
         self.boxes["imap.126.com"] = {}
-        page = mail.run(mail.digest_accounts, accounts=["demo@126.com", "demo@163.com"])
+        page = mail.run(mail.digest_accounts, accounts=["demo@126.com", "demo@163.com"], max_segments=1)
         self.assertTrue(page["partial"])
         self.assertEqual(page["accounts"][0]["count"], 0)
         self.assertEqual(page["messages"][0]["priority_reason"], "partial")
@@ -400,6 +400,99 @@ class MultiAccountSearchTests(unittest.TestCase):
         self.assertFalse(failed["ok"])
         self.assertTrue(failed["partial"])
         self.assertEqual(failed["messages"], [])
+
+    def test_segmented_digest_and_draft_keep_second_account_pinned(self):
+        message = sample("选课", "内容" * 1750 + "。请在周四前回复。")
+        message.header = b"Message-ID: <late@example.org>\r\nReply-To: other@example.org\r\n" + message.header
+        self.boxes["imap.126.com"][9] = message
+        with (
+            patch.object(mail, "credentials", side_effect=AssertionError("no default")) as default,
+            patch.object(mail.imaplib.IMAP4, "append") as append,
+            patch("smtplib.SMTP_SSL") as smtp,
+        ):
+            accounts = ["demo@163.com", "demo@126.com"]
+            result = mail.digest_accounts(accounts=accounts, limit=1, priority_first=True)
+            self.assertFalse(result["partial"])
+            self.assertEqual(result["count"], 2)
+            selected, other = result["messages"]
+            self.assertEqual(selected["account"], accounts[1])
+            self.assertEqual(len(selected["segments"]), 2)
+            self.assertEqual(selected["reply_signal"]["status"], "requested")
+            self.assertFalse(other["segments"])
+            self.assertEqual(selected["priority"], "high")
+            self.assertEqual(result["priority_counts"]["high"], 1)
+            self.assertEqual(result["accounts"][1]["priority_counts"]["high"], 1)
+            ref = selected["ref"]
+            with patch.dict("os.environ", NETEASE_MAIL_READ_ONLY="1"):
+                for style in ("concise", "polite", "formal"):
+                    reply = mail.draft_reply(ref, account=" DEMO@126.com ", style=style)
+                    fields = reply["draft"]
+                    self.assertEqual(reply["account"], accounts[1])
+                    self.assertEqual(fields["sender"], accounts[1])
+                    self.assertEqual(fields["to"], ["test@example.org"])
+                    self.assertEqual(fields["subject"], "Re: 选课")
+                    self.assertEqual((fields["reply_ref"], fields["reply_folder"]), (ref, "INBOX"))
+                    self.assertTrue(reply["threaded"] and reply["reply_to_ignored"])
+                    self.assertIn("周四", fields["body"])
+                    self.assertFalse(reply["sent"] or reply["saved"] or reply["partial_message"])
+                    self.assert_no_secrets(reply)
+            wrong = mail.run(mail.draft_reply, ref=other["ref"], account=selected["account"])
+            self.assertFalse(wrong["ok"])
+            self.assertEqual(self.servers[-1][1].requests, [])
+            self.assertNotIn("draft", wrong)
+            default.assert_not_called()
+            smtp.assert_not_called()
+            append.assert_not_called()
+        # The existing write path must not silently use the default mailbox.
+        with patch.dict("os.environ", NETEASE_MAIL_READ_ONLY="0"):
+            before = len(self.servers)
+            self.assertIn("默认账号", mail.run(mail.save_draft, **fields)["error"])
+            self.assertEqual(len(self.servers), before)
+        self.assert_readonly()
+
+    def test_draft_rejects_changed_unknown_or_ambiguous_account_without_connecting(self):
+        ref = "f" * 16 + "-9"
+        with patch.object(mail, "credentials") as default:
+            for bad in ("", "   ", "not-saved@163.com", True, ["demo@163.com"]):
+                self.assertFalse(mail.run(mail.draft_reply, ref=ref, account=bad)["ok"])
+            addr = "demo@126.com"
+            for args in (dict(ref="oops"), dict(ref=ref, style="bad"), dict(ref=ref, folder="\r\n")):
+                self.assertFalse(mail.run(mail.draft_reply, account=addr, **args)["ok"])
+            self.summaries.append(self.summaries[1])
+            self.assertFalse(mail.run(mail.draft_reply, account=addr, ref=ref)["ok"])
+            self.summaries.pop()
+            self.accounts_by_id[self.summaries[1].account_id] = self.accounts_by_email["demo@163.com"]
+            mismatch = mail.run(mail.draft_reply, account=addr, ref=ref)
+            self.assertIn("配置已变化", mismatch["error"])
+            default.assert_not_called()
+            self.assert_no_secrets(mismatch)
+        self.assertFalse(self.servers)
+
+    def test_draft_rejects_wrong_folder_and_changed_epoch_and_no_fallback_on_login_error(self):
+        account = "demo@126.com"
+        hit, = mail.search_accounts(accounts=[account], limit=1)["messages"]
+        ref = hit["ref"]
+        wrong = mail.run(mail.draft_reply, account=account, ref=ref, folder="已发送")
+        self.assertFalse(wrong["ok"])
+        self.assertFalse(self.servers[-1][1].requests)
+        changed = Server(self.boxes["imap.126.com"], epoch=322)
+        with patch.object(mail.imaplib, "IMAP4_SSL", return_value=changed):
+            self.assertFalse(mail.run(mail.draft_reply, account=account, ref=ref)["ok"])
+        self.assertFalse(changed.requests or changed.failures)
+        self.host_errors["imap.126.com"] = "auth"
+        before = len(self.servers)
+        denied = mail.run(mail.draft_reply, account=account, ref=ref)
+        self.assertFalse(denied["ok"])
+        self.assertEqual(len(self.servers), before + 1)
+        self.assert_no_secrets(denied)
+
+    def test_invalid_segment_budget_rejected_before_credentials(self):
+        with patch.object(mail_accounts, "list_accounts") as lookup:
+            for invalid in (None, True, False, 1.5, "8", -1, 0, 11):
+                args = dict(accounts=["demo@163.com"], max_segments=invalid)
+                self.assertFalse(mail.run(mail.digest_accounts, **args)["ok"])
+            lookup.assert_not_called()
+        self.assertFalse(self.servers)
 
     def test_digest_never_expands_ambiguous_scope(self):
         for kwargs in ({}, {"accounts": []}, {"all_accounts": 1}, {"all_accounts": True, "limit": 11},

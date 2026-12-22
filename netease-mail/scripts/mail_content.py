@@ -308,7 +308,10 @@ def body_text(section, raw, *, quoted_lines=None):
     if section.html:
         parser = VisibleText()
         parser.feed(text)
-        parser.close()
+        # On a capped fetch the final tag or comment may still be open.
+        # HTMLParser.close() can flush that unfinished markup as visible text.
+        if not partial:
+            parser.close()
         blocks = parser.blocks
     else:
         blocks = [(False, [text])]

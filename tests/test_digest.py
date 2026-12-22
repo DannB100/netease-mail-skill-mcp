@@ -491,10 +491,10 @@ class DigestImapAndEntryTests(unittest.TestCase):
 
     def test_pagination_and_character_limit_are_visible(self):
         self.box[9] = sample("长正文", "正文" * 1600 + "请于周五前提交报告。")
-        first = mail.digest(unread=True, limit=2)
-        sorted_page = mail.digest(unread=True, limit=2, priority_first=True)
+        first = mail.digest(unread=True, limit=2, max_segments=1)
+        sorted_page = mail.digest(unread=True, limit=2, priority_first=True, max_segments=1)
         self.assertEqual([m["priority"] for m in sorted_page["messages"]], ["high", "review"])
-        mcp_page = mail_server.inbox_digest(unread=True, limit=2, priority_first=True)
+        mcp_page = mail_server.inbox_digest(unread=True, limit=2, priority_first=True, max_segments=1)
         self.assertEqual(mcp_page, {"ok": True, **sorted_page})
         self.assertEqual(first["next_cursor"], sorted_page["next_cursor"])
         self.assertCountEqual(first["messages"], sorted_page["messages"])
@@ -509,6 +509,93 @@ class DigestImapAndEntryTests(unittest.TestCase):
         self.assertNotIn(tail["messages"][0]["ref"], [r["ref"] for r in first["messages"]])
         self.assertFalse(mail_server.inbox_digest(cursor=first["next_cursor"])["ok"])
 
+    def test_segments_find_late_evidence_in_one_fetch_and_count_each_email_once(self):
+        body = "实践课改到室外。\n" + "本周课程的练习安排。" * 350 + "请在周四 18:00 前回复确认是否参加。"
+        self.box = {9: sample("课程安排", body)}
+        page = mail_server.inbox_digest(priority_first=True)
+        self.assertEqual((page["count"], page["failed"], page["priority_counts"]["high"]), (1, 0, 1))
+        row, = page["messages"]
+        self.assertFalse(row["partial_message"])
+        self.assertIsNone(row["next_offset"])
+        self.assertEqual([s["index"] for s in row["segments"]], [1, 2])
+        self.assertIn("实践课", row["segments"][0]["summary"])
+        self.assertIn("周四 18:00", row["segments"][1]["summary"])
+        self.assertIn("周四 18:00", row["summary"])
+        self.assertEqual(row["reply_signal"]["status"], "requested")
+        self.assertEqual(len(self.servers), 1)
+        self.assertEqual(self.servers[0].requests, [(9, b"1.1")])
+        self.assertEqual(self.servers[0].text_bytes, len(self.box[9].sections[b"1.1"]))
+        self.assertNotIn("body", row)
+
+    def test_segment_edges_and_whole_message_rules(self):
+        for n in (2999, 3000, 3001, 5999, 6000, 6001, 30000, 30001):
+            with self.subTest(n=n):
+                self.box = {9: sample("说明", "甲" * n)}
+                row, = mail.digest()["messages"]
+                parts = row["segments"]
+                self.assertEqual(len(parts), min(10, (n+2999)//3000) if n > 3000 else 0)
+                self.assertTrue(all(0 < len(p["summary"]) <= digest_mod.MAX_SUMMARY for p in parts))
+                self.assertEqual(row["partial_message"], n > 30000)
+                self.assertEqual(row["next_offset"], 30000 if n > 30000 else None)
+                if row["partial_message"]:
+                    self.assertEqual(row["reply_signal"], {"status": "review", "evidence": []})
+                    self.assertEqual(mail.read(row["ref"], offset=row["next_offset"])["body"], "甲")
+
+        # A date, a qualifier and a reply cue must survive a hard split.
+        self.box = {1: sample("长信", "前" * 2996 + "请在周五前回复。" + "后" * 3100 + "。无需回复。")}
+        row, = mail.digest()["messages"]
+        self.assertEqual(row["reply_signal"]["status"], "review")
+        self.assertCountEqual([e["kind"] for e in row["reply_signal"]["evidence"]], ["waiver", "request"])
+        self.assertEqual([d["mention"] for d in row["deadlines"]], ["周五"])
+        for pos in range(2992, 3008):
+            body = "甲" * pos + "请在周五前回复。" + "乙" * 300
+            row = digest_mod.summarize_message({}, _record("test", "安排", body))
+            self.assertIn("请在周五前回复。", row["summary"])
+            self.assertEqual(sum("请在周五前回复。" in s["summary"] for s in row["segments"]), 1)
+        self.box[1] = sample("问卷", "甲" * 2994 + " If you can, please reply by Friday.")
+        self.assertEqual(mail.digest()["messages"][0]["reply_signal"]["status"], "review")
+
+    def test_segmented_redaction_covers_subject_quotes_and_later_code_labels(self):
+        for tail in ("验证码", "验\n证码", "verification code", "OTP"):
+            for n in (2999, 5000, 30001):
+                with self.subTest(tail=tail, n=n):
+                    self.box = {1: sample("829423", "829423 请回复。\n" + "甲" * n + "\n> " + tail + " 829423")}
+                    row, = mail.digest()["messages"]
+                    self.assertTrue(row["redacted"])
+                    self.assertFalse(row["segments"] or row["todos"] or row["deadlines"])
+                    self.assertEqual(row["category"], "security")
+                    self.assertNotIn("829423", str(row))
+                    self.assertFalse(mail.run(mail.draft_reply, ref=row["ref"])["ok"])
+
+    def test_segmented_quotes_late_footer_and_accurate_html_offset(self):
+        history = "请在周一前提交文件。" * 400
+        self.box = {
+            9: sample("Re: 请回复", "", "<p>收到。</p><blockquote>" + history + "</blockquote><p>无需回复。</p>"),
+            8: sample("通知", "您好。\n-----Original Message-----\n" + history),
+            7: sample("推广", "请于周一前回复。" + "甲" * 3100 + "退订"),
+        }
+        html, plain, promo = mail.digest()["messages"]
+        for row in (html, plain):
+            self.assertFalse(row["todos"] or row["deadlines"] or row["segments"])
+            self.assertNotIn("周一", str(row))
+        self.assertEqual(html["reply_signal"]["status"], "not_requested")
+        self.assertEqual(promo["category"], "promotion")
+        self.assertFalse(promo["todos"] or promo["deadlines"])
+        self.assertFalse(mail.run(mail.draft_reply, ref=promo["ref"])["ok"])
+        short = mail.digest(max_segments=1)["messages"][0]
+        self.assertEqual(short["next_offset"], 3000)
+        raw = mail.read(short["ref"])["body"]
+        self.assertEqual(mail.read(short["ref"], offset=short["next_offset"])["body"], raw[3000:])
+
+    def test_byte_limit_still_marks_message_partial_without_fake_offset(self):
+        self.box = {9: sample("长信", "", "<!--" + "a" * (mail.BATCH_SECTION + 100) + "-->请回复。")}
+        row, = mail.digest()["messages"]
+        self.assertTrue(row["partial_message"])
+        self.assertEqual(row["body_status"], "truncated")
+        self.assertIsNone(row["next_offset"])
+        self.assertEqual(row["reply_signal"], {"status": "review", "evidence": []})
+        self.assertEqual(self.servers[0].text_bytes, mail.BATCH_SECTION)
+
     def test_limit_validation_chunking_empty_and_partial_failure(self):
         # Invalid parameters fail before reading credentials or connecting.
         for bad in (
@@ -519,6 +606,10 @@ class DigestImapAndEntryTests(unittest.TestCase):
             {"limit": True},
             {"unread": "yes"},
             {"priority_first": 1},
+            {"max_segments": False},
+            {"max_segments": "1"},
+            {"max_segments": 0},
+            {"max_segments": 11},
             {"folder": "INBOX\r\nSTORE 1"},
         ):
             self.assertFalse(mail_server.inbox_digest(**bad)["ok"], bad)
@@ -550,6 +641,69 @@ class DigestImapAndEntryTests(unittest.TestCase):
         self.assertEqual(empty["count"], 0)
         self.assertEqual(empty["category_counts"], {})
         self.assertEqual(empty["messages"], [])
+
+    def test_long_demo_through_cli_and_mcp(self):
+        def cli(*args, expected=0):
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", str(OFFLINE), "--long-demo", *args],
+                capture_output=True, text=True, encoding="utf-8", timeout=15,
+            )
+            self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+            self.assertNotIn("test-only", proc.stdout + proc.stderr)
+            return json.loads(proc.stdout) if proc.stdout else {}
+
+        account = "demo@126.com"
+        args = ["digest", "--account", account]
+        page = cli(*args)
+        course, = page["messages"]
+        self.assertFalse(page["partial"])
+        self.assertEqual(len(course["segments"]), 2)
+        self.assertEqual(course["deadlines"][0]["mention"], "周四 18:00")
+        short = cli(*args, "--max-segments", "1")
+        self.assertTrue(short["partial"])
+        self.assertEqual(short["messages"][0]["next_offset"], 3000)
+        self.assertFalse(short["messages"][0]["deadlines"])
+        ref = course["ref"]
+        params = ["draft-reply", ref, "--style", "concise"]
+        draft = cli(*params, "--account", account)
+        self.assertEqual(draft["draft"]["sender"], account)
+        self.assertEqual(draft["draft"]["reply_ref"], ref)
+        self.assertIn("周四 18:00", draft["draft"]["body"])
+        self.assertIn("核对日程", draft["draft"]["body"])
+        self.assertNotIn("我会参加", draft["draft"]["body"])
+        self.assertFalse(draft["saved"] or draft["sent"])
+        self.assertFalse(cli(*params, expected=1)["ok"])
+        cli(*params, "--account", account, "--account", "demo@163.com", expected=2)
+
+        async def exercise():
+            params = StdioServerParameters(command=sys.executable, args=[str(OFFLINE), "--long-demo", "mcp"])
+            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                tools = {t.name: t for t in (await session.list_tools()).tools}
+                self.assertTrue(tools["draft_account_reply"].annotations.readOnlyHint)
+                self.assertNotIn("account", tools["draft_reply"].inputSchema["properties"])
+                self.assertFalse({"save_draft", "preview_mail", "send_mail"} & tools.keys())
+
+                async def call(name, **kwargs):
+                    response = await session.call_tool(name, kwargs)
+                    self.assertFalse(response.isError)
+                    self.assertNotIn("test-only", str(response))
+                    return json.loads(response.content[0].text)
+
+                self.assertEqual(await call("digest_accounts", accounts=[account]), page)
+                self.assertEqual(await call("digest_accounts", accounts=[account], max_segments=1), short)
+                actual = await call("draft_account_reply", account=account, ref=ref, style="concise")
+                self.assertEqual(actual, draft)
+                self.assertFalse((await call("draft_account_reply", account="demo@163.com", ref=ref))["ok"])
+                for name, kw in (
+                    ("draft_account_reply", {"ref": ref}),
+                    ("draft_account_reply", {"account": None, "ref": ref}),
+                    ("digest_accounts", {"accounts": [account], "max_segments": True}),
+                    ("inbox_digest", {"max_segments": "2"}),
+                ):
+                    self.assertTrue((await session.call_tool(name, kw)).isError)
+
+        asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 
     def test_offline_cli_and_mcp_digest(self):
         proc = subprocess.run(

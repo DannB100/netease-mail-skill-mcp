@@ -51,6 +51,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(digest["count"], 3)
             self.assertEqual(digest["messages"][1]["reply_signal"]["status"], "not_requested")
             self.assertEqual(digest["messages"][1]["deadlines"][0]["mention"], "下周五 17 点")
+            args = ["tests/offline.py", "--long-demo"]
+            course, = json.loads(run(*args, "digest", "--account", "demo@126.com"))["messages"]
+            self.assertEqual(len(course["segments"]), 2)
+            draft = json.loads(run(*args, "draft-reply", course["ref"], "--account", course["account"]))
+            self.assertEqual(draft["draft"]["sender"], "demo@126.com")
+            self.assertIn("周四 18:00", draft["draft"]["body"])
+            self.assertFalse(draft["sent"] or draft["saved"])
             # Use an independent synthetic-only process for the opt-in disposable save.
             rehearsal = json.loads(subprocess.check_output(
                 [sys.executable, "-X", "utf8", "tests/offline.py", "organizer-check"],

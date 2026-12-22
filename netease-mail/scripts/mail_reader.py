@@ -11,6 +11,7 @@ from email.parser import BytesHeaderParser
 from imapclient.exceptions import ProtocolError
 from imapclient.response_parser import parse_fetch_response
 from mail_content import body_plan, body_text, headers
+from mail_digest import contains_code
 from mail_evidence import MESSAGE_ID
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -352,6 +353,10 @@ def read_messages(client, prefix, refs, offset, max_chars, show_to=False, *, cap
                     continue
                 end = offset + max_chars
                 excerpt = text[offset:end]
+                # A code in the subject or first segment may only be identified
+                # by a label later in the already decoded part. Never fetch more.
+                if for_summary and end < len(text) and contains_code(text):
+                    records[uid]["code_detected"] = True
                 if quotes:
                     # Mark only the bounded excerpt, after calculating offsets
                     # against the original text returned by read_mail.

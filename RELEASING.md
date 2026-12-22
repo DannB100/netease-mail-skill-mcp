@@ -26,3 +26,4 @@ Get-FileHash "dist\netease-mail-rc.zip" -Algorithm SHA256
 2. 从包含中文和空格的新目录解压候选 ZIP。运行 `python -X utf8 tests/offline.py organizer-check`；应报告第二个合成账号的原附件名、随机文件名、saved=1、failed=0、content_ok=true。可另用 `organizer-sandbox` 手动核对路径列和确认预览，不接真实服务。
 3. 验证默认 stdio 工具清单、启用跨账号+附件的只读组合，以及显式额外开关才开放的指定账号下载。实际 SMTP 投递、真实服务商兼容和物理显示器缩放应作为独立人工验证项记录；离线通过不代表已做这些检查。
 4. 重新打包两次、比对校验和及允许文件清单，不把本地评审报告、配置、密钥、邮件或演练下载目录打入 ZIP。未经维护者批准不创建标签、公开 release 或推送。
+5. 在解压目录按 README 的「两个邮箱，一封长信」运行 `tests/offline.py --long-demo`。验证第二段的「周四 18:00」、来源邮箱、关联标识和未保存、未发送状态。将同一标识换成另一模拟账号应拒绝拟稿。确认默认 MCP 无 `draft_account_reply`，显式开启多账号后仍无写入工具。

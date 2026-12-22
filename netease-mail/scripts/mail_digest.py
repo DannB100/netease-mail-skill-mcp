@@ -5,7 +5,8 @@ from collections import Counter
 
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
-DIGEST_MAX_CHARS = 3000
+SEGMENT_CHARS = 3000
+MAX_SEGMENTS = 10
 MAX_TODOS = 5
 MAX_DEADLINES = 5
 MAX_SNIPPET = 160
@@ -187,6 +188,11 @@ def _clean(text: str) -> str:
     return " ".join(_CTRL_RE.sub(" ", text).split())
 
 
+def contains_code(text: str) -> bool:
+    """Check before segmenting or stripping quotes, including soft-wrapped labels."""
+    return bool(_CODE_RE.search(text) or ("\n" in text and _CODE_RE.search(text.replace("\n", ""))))
+
+
 def _truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -324,13 +330,57 @@ def _brief_summary(fresh: str, body_status: str, had_quote: bool, attachment_cou
     return _truncate(" ".join(picked), MAX_SUMMARY)
 
 
+def _long_summary(fresh: str, brief: str, highlights: list[dict]) -> tuple[str, list[dict]]:
+    """Split only for display. All decisions and evidence use the unsplit message."""
+    if len(fresh) <= SEGMENT_CHARS:
+        return brief, []
+    # Anchor cuts to the original grid so short paragraphs don't consume the
+    # segment budget. Prefer a nearby sentence end to cutting a date in half.
+    start = 0
+    segments = []
+    focus = ""
+    for target in range(SEGMENT_CHARS, len(fresh) + SEGMENT_CHARS, SEGMENT_CHARS):
+        end = min(target, len(fresh))
+        if end < len(fresh):
+            tail = fresh[end - 240 : end]
+            cut = max(tail.rfind(mark) for mark in ("\n", "。", "！", "？", ". ", "! ", "? "))
+            if cut >= 0:
+                end = end - len(tail) + cut + 1
+        block = fresh[start:end].strip()
+        # Match whole-message evidence in the segment where it ends. Include
+        # enough left context for a clause spanning a hard cut in a long line.
+        before = fresh[max(0, start - MAX_SNIPPET * 2):start]
+        context = _clean(before + fresh[start:end])
+        boundary = len(_clean(before))
+        start = end
+        if not block:
+            continue
+        # Prefer a concrete deadline, task or request over more introductory text.
+        evidence = ""
+        for item in highlights:
+            if item["source"] != "body":
+                continue
+            key = item["snippet"].strip("…")
+            pos = context.rfind(key)
+            if key and pos >= 0 and pos + len(key) > boundary:
+                evidence = item["snippet"]
+                break
+        if evidence:
+            focus = evidence
+        preview = _truncate(evidence, MAX_SUMMARY) if evidence else _brief_summary(block, "ok", False, 0)
+        segments.append({"index": len(segments) + 1, "summary": preview})
+    if focus and focus not in brief:
+        brief = _truncate(_truncate(brief, 52) + " " + focus, MAX_SUMMARY)
+    return brief, segments
+
+
 def summarize_message(row: dict, record: dict | None) -> dict:
     """Summarize one message using local deterministic rules. Content is untrusted data."""
     subject = _clean((record or {}).get("subject", row.get("subject", "")))
     raw_body = (record or {}).get("body") or ""
     # Omit the whole subject and excerpt for recognized code messages. A code
     # may appear before its label or on another line, including in the subject.
-    redacted = bool(_CODE_RE.search(subject) or _CODE_RE.search(raw_body))
+    redacted = bool((record or {}).get("code_detected") or contains_code(subject) or contains_code(raw_body))
     if redacted:
         subject = "[验证信息已隐藏]"
     if not record or not record.get("ok"):
@@ -347,6 +397,7 @@ def summarize_message(row: dict, record: dict | None) -> dict:
             "category": "unreadable",
             "reply_signal": {"status": "review", "evidence": []},
             "summary": "",
+            "segments": [],
             "todos": [],
             "deadlines": [],
             "error": (record or {}).get("error", "无法读取此邮件的正文。"),
@@ -418,6 +469,11 @@ def summarize_message(row: dict, record: dict | None) -> dict:
     else:
         category = "notice"
 
+    summary, segments = "验证类邮件，内容已隐藏。", []
+    if not redacted:
+        brief = _brief_summary(fresh, body_status, had_quote, attachment_count)
+        summary, segments = _long_summary(fresh, brief, deadlines + todos + reply_signal["evidence"])
+
     return {
         "ok": True,
         "ref": record["ref"],
@@ -430,9 +486,8 @@ def summarize_message(row: dict, record: dict | None) -> dict:
         "category": category,
         "reply_signal": reply_signal,
         "redacted": redacted,
-        "summary": "验证类邮件，内容已隐藏。"
-        if redacted
-        else _brief_summary(fresh, body_status, had_quote, attachment_count),
+        "summary": summary,
+        "segments": segments,
         "todos": todos,
         "deadlines": deadlines,
         "body_status": body_status,

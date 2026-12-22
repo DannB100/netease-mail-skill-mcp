@@ -14,7 +14,7 @@
 | 找到提及项目验收的邮件，帮我拟一封回复。 | 可编辑的草稿，不自动保存或发送 |
 | 查查上次发出的邮件有没有回信。 | 按 Message-ID 核对已发送副本、关联邮件和可能的状态通知 |
 
-**v1.3.0-rc.2 候选版**　可以让智能体“找出这周学校邮箱收到的 PDF，只列清单”，也可以用[附件整理器](#批量整理收件附件)自己勾选。以下新功能可在本版源码或候选包中体验。顶部链接仍指向最新正式版。参见[更新记录](CHANGELOG.md)。
+**v1.3.0-rc.3 候选版**　长信自动分段，可用收到原信的账号拟回复。也可以用[附件整理器](#批量整理收件附件)按邮箱筛选和勾选文件。以下新功能可在本版源码或候选包中体验。顶部链接仍指向最新正式版。参见[更新记录](CHANGELOG.md)。
 
 ## 先用模拟邮箱试一试
 
@@ -31,6 +31,25 @@ $py = ".\.venv\Scripts\python.exe"
 ~~~
 
 第一个示例中，周报要求「下周五 17 点」前提交，但无需回信。第二个示例在另一个模拟邮箱里找到「课程安排.csv」，只列文件信息。连接自己的邮箱请看[快速开始](#快速开始)。
+
+### 两个邮箱，一封长信
+
+「看一下两个邮箱的未读邮件。哪封要回？请用收信的账号拟个简短回复，先别答应参加。」
+
+下面的演示使用两个模拟邮箱。`--long-demo` 会把摄影课通知的回复要求放到第 3000 个字符之后。在 PowerShell 中继续执行。
+
+~~~powershell
+$demo = "tests\offline.py"
+$page = & $py -X utf8 $demo --long-demo digest --all-accounts --unread --priority-first --limit 2 | ConvertFrom-Json
+$page.messages | Format-Table account, subject, @{n="reply";e={$_.reply_signal.status}}
+$course = $page.messages | Where-Object { $_.account -eq "demo@126.com" -and $_.subject -eq "课程安排" }
+$course.segments | Format-Table index, summary
+$preview = & $py -X utf8 $demo --long-demo draft-reply $course.ref --account $course.account --folder $page.folder --style concise | ConvertFrom-Json
+$preview.draft
+$preview | Format-List threaded, saved, sent, review_notes
+~~~
+
+周报仍有提交任务，但无需回复。课程通知第二段有「周四 18:00 前回复确认是否参加」。草稿的发件人是 `demo@126.com`，模拟默认账号仍是 `demo@163.com`，`saved` 和 `sent` 均为 `false`。`--long-demo` 只属于模拟脚本，真实邮箱的 `digest` 会自动分段。
 
 独立项目，与网易及相关学校无官方隶属关系。由 DannB100 以 [MIT 许可证](LICENSE) 发布源码。参阅[安全与隐私](SECURITY.md)和[参与开发](CONTRIBUTING.md)。
 
@@ -169,6 +188,7 @@ codex mcp add netease-mail -- (Resolve-Path .\.venv\Scripts\python.exe).Path (Re
 | read_many | read-many | 一次登录读取同一文件夹的 1–10 封邮件，按输入顺序返回，逐项报告失败 |
 | inbox_digest | digest | 按需只读生成收件摘要、分类统计、候选待办与明确截止时间（默认 5 封，最多 20 封） |
 | draft_reply | draft-reply | 根据原信拟回复，可编辑，不保存、不发送 |
+| draft_account_reply | draft-reply --account | 按原信来源拟回复，MCP 需开启 --enable-multi-account |
 | delivery_check | delivery-check | 按完整 Message-ID 只读核对已发送副本和关联记录 |
 | pending_replies | pending-replies | 核对近期已发送邮件可能缺少的回信 |
 | mail_thread | thread | 从一封邮件查看收件箱与已发送里的关联往来 |
@@ -370,7 +390,9 @@ python -X utf8 $cli read "<ref1>" --folder "已发送" --offset 2000
 - `category_counts` 只统计当前页。若 `next_cursor` 有值，可用相同筛选条件加 `--cursor` 继续。检查 `missing` 和 `failed`，避免遗漏读取失败的邮件。
 - 本地开发版新增回信线索：每封的 `reply_signal.status` 区分明确请回信（`requested`）、明说无需或请勿回复（`not_requested`）、条件不清、线索冲突或内容受限（`review`）和未检出（`not_detected`）。`evidence` 最多各列一条请求和免回的主题或正文片段，用同封的 `ref` 核对。当前页数目见 `reply_signal_counts`。
 - 例如“下周五 17 点前提交周报，无需回复本邮件”仍有提交任务和期限，但**不是一封要回的邮件**。只有“请回信确认是否参加”这样明确的措辞才算回信线索。不据此判断你是否已经回复、群发邮件具体要谁回或已获代回授权。不将别的任务日期直接当作回信期限。
-- 每封最多分析前 3000 字符，每个正文部分最多读取 512 KiB。若 `partial_message` 为真，使用 `ref` 单独核对原文。若有 `next_offset`，可从该位置续读。
+- 每封默认分析前 30000 个字符，每个正文部分仍最多读取 512 KiB 传输数据。`--max-segments 1` 只分析前 3000 字符，CLI 和 MCP 的 `max_segments` 可选 1–10。分段在本机完成，无需逐段登录或下载附件。
+- 长信的 `segments` 按顺序列出分段提要，每段约 3000 字符，尽量在句末分开。先以整封已读范围判别验证信息、引用、待办和回信线索，再生成各段提要。短文、引用过滤后不足一段或验证信息已隐藏时，`segments` 为空。分类统计按邮件计数。
+- `partial_message=true` 表示仍有内容没读完。使用同一账号、文件夹和 `ref` 核实原文。有 `next_offset` 时可从该位置续读。段号 `index` 不能用作正文偏移量。达到传输上限时，可能没有下一页位置。
 - 本地中英文规则提取简短摘要、候选待办和明确提及的截止时间，每封最多各 5 条待办和时间。结果附原文片段，保留“下周五”等表述。规则可能漏判或误判，重要日期请核实。
 - 识别出验证码类邮件时，摘要隐藏主题和正文并返回 `redacted: true`。此保护仅适用于摘要，无法识别所有格式。邮件内容均视为不可信数据。
 
@@ -475,7 +497,11 @@ $preview.review_notes
 
 示例保留「下周五 17 点」，并单独提醒原信写了「无需回复」。检测到多个截止时间、取消或改期、正文不完整时，模板不引用具体日期。请核对原文。顶层的 `style` 和 `review_notes` 仅供预览，不写入草稿。
 
-真实邮箱使用 `draft-reply "<ref>"`。仅建议原信 From 地址，不自动改投 Reply-To。核对地址、正文和时间。缺少有效 Message-ID 时返回独立草稿。识别出的验证、推广及自动通知类邮件会跳过。
+真实邮箱默认使用 `draft-reply "<ref>"`。仅建议原信 From 地址，不自动改投 Reply-To。核对地址、正文和时间。缺少有效 Message-ID 时返回独立草稿。识别出的验证、推广及自动通知类邮件会跳过。
+
+**指定账号拟稿**时，将搜索或摘要返回的 `account`、`ref` 和原 `folder` 一起传给 `draft-reply "<ref>" --account "<来源邮箱>" --folder "<原文件夹>"`。MCP 需要 `--enable-multi-account` 才会提供 `draft_account_reply`。只能指定一个已保存账号。来源不匹配、账号已变更或登录失败时会停止，不会改用默认账号。核对 `draft.sender` 后再编辑。
+
+**保存草稿、预览和发送仍限默认账号**。非默认账号可以得到完整的拟稿结果。请勿替换发件人、删掉关联字段或让智能体切换默认账号。详见[模拟演示](#两个邮箱一封长信)。
 
 只有明确要求保存时，才将结果中的 `draft` 对象以 UTF-8 JSON 从标准输入传给 `save-draft`。必填字段为 sender、to（单个地址的列表）、subject、body，可选 reply_ref、reply_folder。每次成功都会向网易草稿箱新增一份。结果不明时先检查草稿箱。MCP 的 `--enable-drafts` 独立于发信权限，全局只读模式禁止保存。
 

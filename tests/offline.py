@@ -15,6 +15,9 @@ import netease as mail
 
 
 def main():
+    long_demo = sys.argv[1:2] == ["--long-demo"]
+    if long_demo:
+        del sys.argv[1]
     sandbox_modes = (["organizer-sandbox"], ["organizer-check"], ["mcp-organizer-sandbox"])
     if sys.argv[1:] in sandbox_modes and mail.mail_sender.read_only():
         # Explicitly read-only invocations, even against fake data, must never enable writes.
@@ -53,8 +56,18 @@ def main():
     demo_file(notice, "提交说明.txt", "模拟附件：请于周五前提交项目报告。".encode())
     demo_file(box[7], "周报模板.md", "# 本周进展\n\n- 已完成\n- 下周计划".encode())
     demo_file(box[1], "提交说明.txt", "模拟附件：请核对合同交付日期。".encode())
-    second = demo_file(sample("课程安排", "周五下午上课。请回信确认是否参加。", received=date(2026, 9, 3)),
+    course = "周五下午上课。请回信确认是否参加。"
+    if long_demo:
+        # Reproducible late request in a synthetic course notice. No personal mail needed.
+        course = (
+            "本周的摄影课改到室外。集合地点改为图书馆南门。\n"
+            + "".join(f"练习 {i}。观察不同角度的光线，记录画面中高光和阴影的变化，比较两次构图的差别。\n"
+                      for i in range(1, 81))
+            + "请在周四 18:00 前回复确认是否参加。"
+        )
+    second = demo_file(sample("课程安排", course, received=date(2026, 9, 3)),
                        "课程安排.csv", "日期,地点\n周五,模拟教室".encode())
+    second.header = b"Message-ID: <course-9@example.org>\r\n" + second.header
     sent = sample_box()
     for uid, message in sent.items():
         demo_file(message, "已发说明.txt", f"模拟附件：第 {uid} 份说明。".encode())

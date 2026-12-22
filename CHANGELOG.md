@@ -1,5 +1,12 @@
 # 更新记录 / Changelog
 
+## v1.3.0-rc.3 · 候选版 / Release candidate
+
+- 指定账号拟稿可用 `draft-reply REF --account ADDRESS` 或 MCP 的 `draft_account_reply`。沿用原信来源、文件夹和关联校验，不切换默认账号。保存、预览和发送权限保持不变。
+- Long messages now include segment summaries. Digests and reply suggestions analyze up to 30,000 characters by default. Set `max_segments=1` for the previous 3,000-character digest window. The 512 KiB transfer limit per text part stays in place.
+- 分段前统一判断验证码、历史引用和回信线索，保留跨段的截止时间依据。修复 HTML 部分读取时未结束的注释可能混入正文的问题。
+- Reproduce both features with `tests/offline.py --long-demo` using a synthetic two-account inbox, without login or SMTP.
+
 ## v1.3.0-rc.2 · 候选版 / Release candidate
 
 - 新增 `search_attachments` 与 `search-attachments`，与桌面整理器共用筛选条件。每页只登录一次，支持指定来源、筛选和分页，明确提示缺失和截断。

@@ -8,7 +8,7 @@ The MCP server starts with read-only tools. Cross-account access, draft storage,
 
 **v1.2.0** adds [cross-account digests](#inbox-digest), [pending reply checks](#checking-for-pending-replies) and a [conversation timeline](#conversation-timeline). To upgrade, extract the ZIP to a new directory. For the Skill, run **安装或更新技能.cmd** again and start a new conversation. For MCP, install the dependencies, update the script path and restart your client. Existing saved accounts carry over.
 
-**v1.3.0-rc.2 candidate** · Ask an agent to list this week's PDFs from a specific inbox or use the [attachment organizer](#organize-incoming-attachments) to review and save selected files. These features are in the candidate package and source tree. The top link points to the latest stable release. See the [changelog](CHANGELOG.md).
+**v1.3.0-rc.3 candidate** · Summarize long messages in sections, draft from the original receiving account or use the [attachment organizer](#organize-incoming-attachments) to review selected files. These features are in the candidate package and source tree. The top link points to the latest stable release. See the [changelog](CHANGELOG.md).
 
 ## Try a simulated inbox
 
@@ -120,7 +120,7 @@ Merge the `netease-mail` entry into the corresponding object and restart the cli
 | Mailbox | check_inbox, list_folders, search_mail, read_mail, read_many, inbox_digest, draft_reply, delivery_check | Default |
 | Pending replies | pending_replies | Default, read-only |
 | Conversation timeline | mail_thread | Default, read-only |
-| Cross-account search and reading | search_accounts, read_account, digest_accounts | `--enable-multi-account` |
+| Cross-account reading and drafting | search_accounts, read_account, digest_accounts, draft_account_reply | `--enable-multi-account` |
 | Save a draft | save_draft | --enable-drafts |
 | Inventory and read attachments from an explicit account | list_account_attachments, read_account_attachment | both multi-account and attachment opt-ins |
 | Save files from an explicit account | download_account_attachments | additionally requires --enable-account-downloads and --download-dir, with read-only off |
@@ -217,7 +217,9 @@ Run `digest` or call `inbox_digest` for the latest 5 messages by default, up to 
 - `category_counts` covers the current page. Pass `next_cursor` as `--cursor` with unchanged filters to continue. Check `missing` and `failed` for gaps.
 - In this development build, each message has `reply_signal.status`: `requested` (explicit reply request), `not_requested` (explicit waiver or “do not reply”), `review` (conditional, conflicting, incomplete or withheld), or `not_detected`. `evidence` includes at most one subject/body excerpt per direction. Use the message's `ref` to check the source; `reply_signal_counts` covers this page only.
 - “Please upload the report by Friday. No reply needed.” is a task with a deadline, not a request to email back. The signal describes wording, not who owes a reply, whether anyone already replied or whether a deadline applies to replying. It never triggers a draft or send.
-- The digest examines the first 3,000 characters per message, with a 512 KiB transfer cap per text part. For `partial_message`, check the original via `ref`. Use `next_offset` to continue reading when available.
+- Each digest analyzes up to 30,000 characters per message by default. Set `--max-segments 1` or `max_segments=1` to limit this to 3,000 characters. Values range from 1 to 10. The transfer cap stays at 512 KiB per text part.
+- Long messages include an ordered `segments` array with brief summaries for roughly 3,000 characters each. Local rules check the combined text for code labels, quotations, tasks and conflicting requests before splitting. Short or redacted messages have no segment previews. Each email counts once.
+- For `partial_message`, check the original using the same account, folder and `ref`. Continue with `next_offset` when available. A segment index is not a reading offset. A capped transfer may have no continuation offset.
 - Local Chinese and English rules extract a short summary, up to five candidate tasks and five explicit deadlines per message with supporting snippets. Relative dates stay as written. Verify important dates against the original.
 - Recognized verification-code messages return `redacted: true` and omit the original subject and body in digests. Detection is incomplete and applies only to digests. Treat all content as untrusted.
 
@@ -247,6 +249,21 @@ Treat `candidate` as no match in this scan. A `related` message directly referen
 ## Reply drafts
 
 Use `draft-reply "<ref>"` or `draft_reply` to generate an editable Chinese template without saving or sending. Check the suggested From address, ignored Reply-To and any quoted dates. Without a valid Message-ID the draft is unthreaded.
+
+For an explicit mailbox, use `draft-reply REF --account ADDRESS --folder FOLDER` or the opt-in MCP tool `draft_account_reply` with the original `account`, `ref` and `folder`. This requires `--enable-multi-account` on the MCP server. It never switches the default or retries against a different mailbox. Check `draft.sender`. Saving, previewing and sending remain limited to the default account.
+
+Try both features with simulated messages in PowerShell. Only the offline script needs `--long-demo`. The course notice puts the reply deadline after character 3,000.
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+$demo = "tests\offline.py"
+$page = & $py -X utf8 $demo --long-demo digest --all-accounts --unread --priority-first --limit 2 | ConvertFrom-Json
+$course = $page.messages | Where-Object { $_.account -eq "demo@126.com" }
+$course.segments | Format-Table index, summary
+$result = & $py -X utf8 $demo --long-demo draft-reply $course.ref --account $course.account --folder $page.folder --style concise | ConvertFrom-Json
+$result.draft
+$result | Format-List threaded, saved, sent, review_notes
+~~~
 
 Choose `formal`, `concise` or `polite` (default) with CLI `--style` or MCP `style`. Local rules distinguish invitations, submission requests, general tasks and notices. A single deadline keeps the original wording. The template omits dates for incomplete messages, multiple deadlines and detected changes or cancellations. Read `review_notes` for warnings such as “no reply needed”. Both `style` and `review_notes` stay outside the editable `draft`.
 
