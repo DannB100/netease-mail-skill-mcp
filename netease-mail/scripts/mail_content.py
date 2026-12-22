@@ -235,6 +235,13 @@ class VisibleText(HTMLParser):
         super().__init__()
         self.parts = []
         self.hidden = []
+        self.quote_tag = None
+        self.quote_depth = 0
+        self.blocks = [(False, self.parts)]
+
+    def _switch_block(self, quoted):
+        self.parts = []
+        self.blocks.append((quoted, self.parts))
 
     def handle_starttag(self, tag, attrs):
         if self.hidden:
@@ -253,6 +260,16 @@ class VisibleText(HTMLParser):
             if tag not in self.VOID:
                 self.hidden.append(tag)
             return
+        classes = (attrs.get("class") or "").lower().split()
+        if tag == self.quote_tag:
+            self.quote_depth += 1
+        elif not self.quote_tag and (
+            tag == "blockquote"
+            or (tag in ("div", "section") and {"gmail_quote", "yahoo_quoted"} & set(classes))
+        ):
+            self.quote_tag = tag
+            self.quote_depth = 1
+            self._switch_block(True)
         if tag in self.BLOCKS:
             self.parts.append("\n")
 
@@ -260,7 +277,13 @@ class VisibleText(HTMLParser):
         if self.hidden:
             if self.hidden[-1] == tag:
                 self.hidden.pop()
-        elif tag in self.BLOCKS:
+            return
+        if tag == self.quote_tag:
+            self.quote_depth -= 1
+            if not self.quote_depth:
+                self.quote_tag = None
+                self._switch_block(False)
+        if tag in self.BLOCKS:
             self.parts.append("\n")
 
     def handle_data(self, data):
@@ -268,7 +291,7 @@ class VisibleText(HTMLParser):
             self.parts.append(data)
 
 
-def body_text(section, raw):
+def body_text(section, raw, *, quoted_lines=None):
     partial = len(raw) < section.size
     if section.encoding == b"BASE64":
         encoded = b"".join(raw.split())
@@ -284,5 +307,15 @@ def body_text(section, raw):
         parser = VisibleText()
         parser.feed(text)
         parser.close()
-        text = "".join(parser.parts)
-    return "\n".join(line.strip() for line in text.replace("\x00", "").splitlines() if line.strip())
+        blocks = parser.blocks
+    else:
+        blocks = [(False, [text])]
+    # Keep all visible text for read/search. Only summaries need the line
+    # numbers of HTML quotations, which would otherwise lose their context.
+    lines = []
+    for quoted, parts in blocks:
+        start = len(lines)
+        lines.extend(line.strip() for line in "".join(parts).replace("\x00", "").splitlines() if line.strip())
+        if quoted and quoted_lines is not None:
+            quoted_lines.update(range(start, len(lines)))
+    return "\n".join(lines)

@@ -40,6 +40,18 @@ def _record(ref, subject, body, *, body_status="ok", partial=False, attachments=
 
 
 class DigestRuleTests(unittest.TestCase):
+    def test_explicit_receipt_requests_and_waivers(self):
+        for wording in ("请在收到本邮件后回复确认。", "请大家收到通知后 24 小时内回信。"):
+            result = digest_mod.summarize_message({"ref": "r"}, _record("r", "报到", wording))
+            self.assertEqual(result["reply_signal"]["status"], "requested")
+        for wording in ("Please don’t reply to this email.", "Please do not directly reply by Friday."):
+            result = digest_mod.summarize_message({"ref": "r"}, _record("r", "Report", wording))
+            self.assertEqual(result["reply_signal"]["status"], "not_requested")
+            self.assertFalse(result["todos"] or result["deadlines"])
+        self.assertEqual(digest_mod.summarize_message(
+            {"ref": "r"}, _record("r", "申请回复通知", "已办结。")
+        )["reply_signal"]["status"], "not_detected")
+
     def test_reply_signals_are_directional_not_task_or_date_guesses(self):
         cases = (
             ("通知", "请在本周五前直接回信确认人数。", "requested", "body", "回信"),
@@ -419,6 +431,26 @@ class DigestImapAndEntryTests(unittest.TestCase):
     def tearDown(self):
         for client in self.servers:
             self.assertEqual(client.failures, [])
+
+    def test_html_history_not_a_new_task_and_visible_on_read(self):
+        html = (
+            '<p>材料已收悉。</p><div class="gmail_quote other"><div>请于周五前回复。</div>'
+            '<blockquote><p>请在周四前提交报告。</p><div hidden>不显示</div></blockquote></div>'
+            '<p>无需回复。</p><blockquote type="cite">请回信。<br>请于周二前确认。</blockquote>'
+        )
+        self.box = {1: sample("答复：请回复", "", html)}
+        item = mail.digest()["messages"][0]
+        self.assertFalse(item["deadlines"] or item["todos"])
+        self.assertEqual(item["reply_signal"]["status"], "not_requested")
+        self.assertEqual(item["summary"], "材料已收悉。 无需回复。")
+        visible = mail.read(item["ref"])["body"]
+        self.assertIn("请于周五前回复。", visible)
+        self.assertNotIn("不显示", visible)
+        self.assertEqual(len(mail.search(body="提交报告")["messages"]), 1)
+        self.box[1] = sample("通知", "", "<blockquote>验证码 813254</blockquote><div>谢谢。</div>")
+        protected = mail.digest()["messages"][0]
+        self.assertTrue(protected["redacted"])
+        self.assertNotIn("813254", str(protected))
 
     def test_cross_mailbox_types_readonly_and_unread_filter(self):
         cases = (

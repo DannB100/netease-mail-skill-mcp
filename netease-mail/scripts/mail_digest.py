@@ -49,7 +49,7 @@ _NEGATION_RE = re.compile(
     r"|\b(?:no\s+(?:action|need|reply|response|further\s+action|deadline)\b|"
     r"not\s+(?:required|needed|necessary)\b|"
     r"(?:do|does|did)\s+not\s+(?:need|have\s+to|reply|respond|submit|send|attend|click|take\s+action)\b|"
-    r"(?:don't|doesn't|didn't)\s+(?:need|have\s+to|reply|respond|submit|send|attend|click)\b|"
+    r"(?:don|doesn|didn)['’]t\s+(?:need|have\s+to|reply|respond|submit|send|attend|click)\b|"
     r"need\s+not\b|no\s+longer\s+(?:needed|required|due)\b|"
     r"fyi\s+only\b|for\s+your\s+information\s+only\b|"
     r"cancell?ed\b|already\s+(?:completed|done|submitted|resolved)\b)"
@@ -108,16 +108,19 @@ _DATE_CORE = (
 # Reply wording is distinct from a task (e.g. uploading a file). Waivers
 # come first so "no response required" is not matched as a positive request.
 _ZH_REPLY = r"(?:回复|回覆|回信|回邮|复函|答复)"
+INHERITED_SUBJECT = re.compile(r"^(?:(?:re|fwd?)(?:\[\d{1,3}\])?|回复|答复|回覆|转发|轉寄)\s*[:：]", re.I)
 _WAIVER = (
     rf"(?:无需|无须|不必|不用|不需要|请勿|不要|勿)\s*(?:您|你)?\s*(?:再|另行|专门|单独|直接)?\s*{_ZH_REPLY}"
     r"|\b(?:no\s+(?:(?:further|additional|immediate|written|email)\s+){0,2}"
     r"(?:reply|response)\s+(?:is\s+)?(?:requested|needed|required|necessary|expected)"
     r"|(?:reply|response)\s+is\s+not\s+(?:requested|required|needed|necessary|expected)"
     r"|(?:no\s+need\s+(?:for\s+you\s+)?to|do(?:\s+not|n['’]t)(?:\s+(?:need|have)\s+to)?)\s+"
-    r"(?:reply|respond|write\s+back))\b"
+    r"(?:directly\s+)?(?:reply|respond|write\s+back))\b"
 )
 _REQUEST = (
-    rf"(?:请|麻烦|能否|可否|务必)\s*(?:您|你)?\s*(?:(?:在|于)?\s*{_DATE_CORE}\s*(?:之?前)?\s*)?"
+    rf"(?:(?<!申)请|麻烦|能否|可否|务必)\s*(?:您|你|各位|大家)?\s*"
+    rf"(?:(?:在|于)?\s*(?:{_DATE_CORE}\s*(?:之?前)?|收到(?:本|此|该)?(?:邮件|通知|信件)?后"
+    rf"(?:\s*\d{{1,3}}\s*(?:小时|天|日)内)?)\s*)?"
     rf"(?:尽快|及时|直接|以邮件形式)?\s*{_ZH_REPLY}"
     r"|\b(?:(?:please|kindly|(?:could|would|can)\s+you(?:\s+please)?)\s+"
     r"(?:reply|respond|write\s+back|email\s+(?:me|us))"
@@ -125,7 +128,7 @@ _REQUEST = (
 )
 _REPLY_CUE = re.compile(rf"(?P<waiver>{_WAIVER})|(?P<request>{_REQUEST})", re.IGNORECASE)
 _REPLY_QUALIFIER = re.compile(
-    r"如果|若|如有|如需|如遇|如未|如无|除非|否则|(?:系统|问卷|表单|平台|群聊)(?:中|里|内|上)"
+    r"如果|若|如有|如需|如遇|如未|如无|如已|如您|除非|否则|(?:系统|问卷|表单|平台|群聊)(?:中|里|内|上)"
     r"|\b(?:if|unless|only\s+when|in\s+case|portal|survey|online\s+form)\b", re.IGNORECASE,
 )
 _REPLY_REPORTED = re.compile(
@@ -364,7 +367,7 @@ def summarize_message(row: dict, record: dict | None) -> dict:
     seen_deadlines: set[str] = set()
 
     # A reply often keeps an obsolete request or deadline in its subject.
-    inherited = re.match(r"^(?:(?:re|fwd?)(?:\[\d{1,3}\])?|回复|答复|回覆|转发|轉寄)\s*[:：]", subject, re.I)
+    inherited = INHERITED_SUBJECT.match(subject)
     sources = [("subject", subject)] if subject and not inherited else []
     if fresh:
         sources.append(("body", fresh))
@@ -379,7 +382,7 @@ def summarize_message(row: dict, record: dict | None) -> dict:
         if is_security or is_promo:
             break
         for clause in _clauses(sentence):
-            if _NEGATION_RE.search(clause):
+            if _NEGATION_RE.search(clause) or re.search(_WAIVER, clause, re.I):
                 continue
             action = _ZH_ACTION_RE.search(clause) or _EN_ACTION_RE.search(clause)
             if action:

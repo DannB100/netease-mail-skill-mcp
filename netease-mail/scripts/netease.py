@@ -525,6 +525,7 @@ def digest(
                     mail_digest.DIGEST_MAX_CHARS,
                     show_to=show_to,
                     cap=BATCH_SECTION,
+                    for_summary=True,
                 )
             )
     result = mail_digest.build_digest(
@@ -679,7 +680,7 @@ def draft_reply(ref, folder="INBOX", style: mail_reply.Style = "polite"):
     account = credentials()
     with inbox(account=account, folder=folder) as (client, prefix, _):
         uid = parse_ref(ref, prefix)
-        row = read_messages(client, prefix, [ref], 0, 3000, cap=BATCH_SECTION)[0]
+        row = read_messages(client, prefix, [ref], 0, 3000, cap=BATCH_SECTION, for_summary=True)[0]
         if not row["ok"]:
             raise MailError(row["error"])
         info = mail_digest.summarize_message(row, row)
