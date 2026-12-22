@@ -50,12 +50,13 @@ def display(value):
 
 
 class Organizer:
-    def __init__(self, root, demo_directory=None):
+    def __init__(self, root, demo_directory=None, *, offline=False):
         self.root = root
         self.demo_directory = demo_directory
         self.busy = False
         self.rows, self.saved = {}, {}
         self.cursor, self.source = None, None
+        self.pages = []
         self.filters = {}
         self.readonly = mail.mail_sender.read_only()
         self.pool = ThreadPoolExecutor(max_workers=1)
@@ -64,20 +65,28 @@ class Organizer:
         root.title("整理收件附件 · 网易邮箱")
         screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
         scale = max(0.85, root.winfo_fpixels("1i") / 96)
-        root.geometry(f"{min(int(1080*scale), screen_w-32)}x{min(int(640*scale), screen_h-80)}")
-        root.minsize(min(680, screen_w-32), min(430, screen_h-80))
+        self.scale = scale
         font.nametofont("TkDefaultFont").configure(family="Microsoft YaHei UI", size=10)
         style = ttk.Style(root)
-        style.configure("Mail.Treeview", rowheight=font.nametofont("TkDefaultFont").metrics("linespace")+10)
+        row_height = font.nametofont("TkDefaultFont").metrics("linespace") + 10
+        style.configure("Mail.Treeview", rowheight=row_height)
+        style.configure("Mail.Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
+        style.configure("Mail.Note.TLabel", foreground="#42546a")
         body = ttk.Frame(root, padding=(14, 10))
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="整理收件附件", font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w")
-        note = "每页最多查 10 封收件箱邮件。清单只查元数据，不改已读。"
+        heading = ttk.Frame(body)
+        heading.pack(fill="x")
+        ttk.Label(heading, text="整理收件附件", font=("Microsoft YaHei UI", 15, "bold")).pack(side="left")
+        note = "每页最多 10 封。查询清单不会下载正文或附件，也不会改变未读状态。"
+        mode = "只读模式" if self.readonly else "保存前预览"
         if self.demo_directory:
-            note += "  离线模拟：仅保存到临时目录，正常关闭后清理。"
-        elif self.readonly:
-            note += "  当前只读，不允许保存。"
-        ttk.Label(body, text=note).pack(anchor="w", pady=(2, 6))
+            mode = "离线模拟"
+            note = "仅使用模拟邮件。附件保存在临时目录，关闭窗口后自动清理。"
+        elif offline:
+            mode = "离线模拟 · 只读"
+        ttk.Label(heading, text=mode, foreground="#16554a", background="#e2f3ee",
+                  padding=(9, 3)).pack(side="right")
+        ttk.Label(body, text=note, style="Mail.Note.TLabel").pack(anchor="w", pady=(2, 6))
         bar = ttk.Frame(body)
         bar.pack(fill="x")
         self.widgets = []
@@ -90,6 +99,8 @@ class Organizer:
             widget = (ttk.Entry(bar, textvariable=var, width=12) if preset is None else
                       ttk.Combobox(bar, textvariable=var, values=preset, width=12, **options))
             widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 8))
+            if preset is None:
+                widget.bind("<Return>", lambda _: self.load())
             self.widgets.append((widget, str(widget.cget("state"))))
             return var, widget
 
@@ -97,9 +108,9 @@ class Organizer:
         self.account.set(DEFAULT)
         self.account_box.configure(postcommand=self.account_choices)
         self.account_box.bind("<<ComboboxSelected>>", self.account_changed)
-        self.subject = field("主题含", 0, 2)[0]
-        self.sender = field("发件人含", 0, 4)[0]
-        self.name = field("附件名含", 1, 0)[0]
+        self.subject = field("邮件主题", 0, 2)[0]
+        self.sender = field("发件人", 0, 4)[0]
+        self.name = field("附件名称", 1, 0)[0]
         self.kind = field("扩展名/MIME", 1, 2, ["", "pdf", "docx", "txt", "md", "csv", "png", "jpg", "jpeg"])[0]
         self.unread = tk.BooleanVar(root)
         unread = ttk.Checkbutton(bar, text="仅未读", variable=self.unread)
@@ -115,27 +126,33 @@ class Organizer:
         actions = ttk.Frame(body)
         actions.pack(fill="x", pady=6)
         self.search = ttk.Button(actions, text="查询清单", command=self.load)
+        self.back = ttk.Button(actions, text="上一页", command=lambda: self.load(previous=True))
         self.more = ttk.Button(actions, text="下一页", command=lambda: self.load(True))
         self.select = ttk.Button(actions, text="全选本页", command=lambda: self.select_page(True))
         self.clear = ttk.Button(actions, text="取消全选", command=lambda: self.select_page(False))
-        for control in (self.search, self.more, self.select, self.clear):
+        for control in (self.search, self.back, self.more):
             control.pack(side="left", padx=(0, 6))
+        for control in (self.clear, self.select):
+            control.pack(side="right", padx=(6, 0))
 
         footer = ttk.Frame(body)
         footer.pack(side="bottom", fill="x", pady=(6, 0))
-        self.preview = ttk.Button(footer, text="选目录并预览…", command=self.choose)
+        label = "预览模拟保存…" if self.demo_directory else "选目录并预览…"
+        self.preview = ttk.Button(footer, text=label, command=self.choose)
         self.preview.pack(side="right")
         self.retry = ttk.Button(footer, text="重试失败项…", command=self.retry_failed)
         self.retry.pack(side="right", padx=6)
         self.total = tk.StringVar(root)
         ttk.Label(footer, textvariable=self.total).pack(side="left")
         self.detail = tk.StringVar(root, value="单击一行或按空格勾选。每批最多 10 个，编码后合计不超过 25 MiB。")
-        ttk.Label(body, textvariable=self.detail, wraplength=min(screen_w-80, 850)).pack(side="bottom", anchor="w")
+        # Long paths must stay selectable without displacing the results table.
+        self.detail_field = ttk.Entry(body, textvariable=self.detail, state="readonly")
+        self.detail_field.pack(side="bottom", fill="x", pady=(4, 0))
         self.status = tk.StringVar(root, value="选择账号和筛选条件，或直接点击「查询清单」。")
-        ttk.Label(body, textvariable=self.status).pack(side="bottom", anchor="w")
+        ttk.Label(body, textvariable=self.status, style="Mail.Note.TLabel", width=1).pack(side="bottom", fill="x")
         self.progress = ttk.Progressbar(body, mode="determinate", maximum=1)
         self.progress.pack(side="bottom", fill="x", pady=(5, 3))
-        table = ttk.Frame(body)
+        table = self.table = ttk.Frame(body)
         table.pack(expand=True, fill="both")
         columns = [("mark", "选择", 55), ("name", "附件原名", 170), ("size", "编码大小", 91),
                    ("date", "收件日期", 104), ("subject", "主题", 145), ("sender", "发件人", 145),
@@ -157,6 +174,12 @@ class Organizer:
         table.columnconfigure(0, weight=1)
         self.tree.bind("<ButtonRelease-1>", lambda e: self.toggle(self.tree.identify_row(e.y)))
         self.tree.bind("<space>", lambda e: self.toggle(self.tree.focus()))
+        root.update_idletasks()
+        min_w = max(f.winfo_reqwidth() for f in body.winfo_children() if f != table) + 28
+        min_h = body.winfo_reqheight() - table.winfo_reqheight() + 4 * row_height + xbar.winfo_reqheight()
+        width, height = screen_w - 32, screen_h - 80
+        root.minsize(min(width, max(680, min_w)), min(height, max(430, min_h)))
+        root.geometry(f"{min(int(1120*scale), width)}x{min(int(660*scale), height)}")
         self.refresh()
 
     def account_choices(self):
@@ -167,11 +190,16 @@ class Organizer:
         except mail.MailError as exc:
             self.detail.set(str(exc))
 
-    def account_changed(self, _event=None):
+    def invalidate(self, _result=None):
         self.cursor = self.source = None
+        self.pages.clear()
         self.filters.clear()
         self.tree.delete(*self.tree.get_children())
         self.rows.clear()
+
+    def account_changed(self, _event=None):
+        self.invalidate()
+        self.detail.set("选择筛选条件后点击「查询清单」。")
         self.status.set("来源账号已改变，请重新查询；不会切换系统默认账号。")
         self.refresh()
 
@@ -190,7 +218,8 @@ class Organizer:
         self.total.set(f"已选 {len(choices)} 个 · {size(sum(r['encoded_bytes'] for r in choices))}")
         for widget, normal in self.widgets:
             widget.configure(state="disabled" if self.busy else normal)
-        for btn, allowed in [(self.search, True), (self.more, self.cursor), (self.select, self.rows and not self.readonly),
+        for btn, allowed in [(self.search, True), (self.back, len(self.pages) > 1), (self.more, self.cursor),
+                             (self.select, any(self.allowed(r) for r in self.rows.values())),
                              (self.clear, choices), (self.preview, choices and not self.readonly),
                              (self.retry, not self.readonly and any(r.get("failure") for r in self.rows.values()))]:
             btn.configure(state="normal" if not self.busy and allowed else "disabled")
@@ -244,19 +273,25 @@ class Organizer:
                     before=self.before.get().strip(), min_kib=self.min_kib.get().strip(),
                     max_kib=self.max_kib.get().strip(), account=None if self.account.get() == DEFAULT else self.account.get())
 
-    def load(self, more=False):
+    def load(self, more=False, *, previous=False):
         if self.busy:
             return
         filters = self.criteria()
-        if more and (not self.cursor or filters != self.filters):
-            self.detail.set("筛选条件已改变或没有下一页，请重新查询。")
+        if (more or previous) and filters != self.filters:
+            self.detail.set("筛选条件已改变，请重新查询。")
+            return
+        if (more and not self.cursor) or (previous and len(self.pages) < 2):
             return
         if self.chosen() and not messagebox.askyesno("重新查询", "查询会清除当前勾选，继续吗？"):
             return
+        # Keep only cursors, never copies of previous pages or their selections.
+        pages = self.pages[:-1] if previous else [*self.pages, self.cursor] if more else [""]
         self.status.set("正在查邮件头与附件清单…")
+        self.detail.set("")
 
         def show(result):
             self.filters, self.cursor, self.source = filters, result["next"], result["account"]
+            self.pages = pages
             self.tree.delete(*self.tree.get_children())
             self.rows.clear()
             for row in result["rows"]:
@@ -266,19 +301,17 @@ class Organizer:
                 if saved:
                     row["saved_as"] = saved
                 self.draw(key)
-            self.status.set(f"{self.source} · 本页 {result['count']} 封 · 匹配 {len(self.rows)} 个附件 · 缺失 {result['missing']} 封")
+            self.tree.yview_moveto(0)
+            self.tree.xview_moveto(0)
+            self.status.set(f"第 {len(pages)} 页 · {result['count']} 封 · 匹配 {len(self.rows)} 个附件"
+                            f" · 缺失 {result['missing']} 封 · {self.source}")
             self.detail.set("单击行查看详情或勾选；无需下载即可查看清单。" if self.rows else
                             "本页无匹配附件，不代表整个邮箱没有。若有下一页，可继续查询。")
             if result["truncated"]:
                 self.detail.set(f"有 {result['truncated']} 封邮件附件超过 50 个，仅筛选每封的前 50 个。")
-        def invalidate(_result):
-            self.cursor = self.source = None
-            self.filters.clear()
-            self.tree.delete(*self.tree.get_children())
-            self.rows.clear()
 
-        self.run(scan, show, error_callback=invalidate, **filters,
-                 expected=self.source if more else None, cursor=self.cursor if more else "")
+        self.run(scan, show, error_callback=self.invalidate, **filters,
+                 expected=self.source if more or previous else None, cursor=pages[-1])
 
     def draw(self, key):
         row = self.rows[key]
@@ -342,11 +375,13 @@ class Organizer:
         dialog = tk.Toplevel(self.root)
         dialog.title(title)
         dialog.transient(self.root)
-        dialog.geometry("700x420")
+        width = min(int(720 * self.scale), self.root.winfo_screenwidth() - 32)
+        height = min(int(460 * self.scale), self.root.winfo_screenheight() - 80)
+        dialog.geometry(f"{width}x{height}")
         dialog.grab_set()
         footer = ttk.Frame(dialog, padding=12)
         footer.pack(side="bottom", fill="x")
-        box = ScrolledText(dialog, wrap="word", padx=12, pady=12)
+        box = ScrolledText(dialog, wrap="word", padx=12, pady=12, font="TkDefaultFont")
         box.pack(expand=True, fill="both")
         box.insert("1.0", text)
         box.configure(state="disabled")
@@ -413,7 +448,7 @@ class Organizer:
         self.report("保存结果", "\n\n".join(lines))
 
 
-def main(demo_directory=None):
+def main(demo_directory=None, *, offline=False):
     # Request DPI awareness for this process only, before creating the first Tk window.
     import ctypes
     try:
@@ -421,7 +456,7 @@ def main(demo_directory=None):
     except (AttributeError, OSError):
         pass
     root = tk.Tk()
-    Organizer(root, demo_directory=demo_directory)
+    Organizer(root, demo_directory=demo_directory, offline=offline)
     root.mainloop()
 
 

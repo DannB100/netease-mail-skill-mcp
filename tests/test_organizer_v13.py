@@ -286,6 +286,13 @@ class OrganizerTests(unittest.TestCase):
         self.assertTrue(ui.tree.cget("xscrollcommand") and ui.tree.cget("yscrollcommand"))
         self.assertGreaterEqual(int(ui_mod.ttk.Style(root).lookup("Mail.Treeview", "rowheight")),
                                 ui_mod.font.nametofont("TkDefaultFont").metrics("linespace"))
+        body = ui.table.master
+        fixed_height = body.winfo_reqheight() - ui.table.winfo_reqheight()
+        self.assertGreater(root.minsize()[1], min(fixed_height, root.winfo_screenheight() - 81))
+        ui.detail.set("超长保存路径" * 200)
+        root.update_idletasks()
+        self.assertEqual(body.winfo_reqheight() - ui.table.winfo_reqheight(), fixed_height)
+        self.assertEqual(str(ui.detail_field["state"]), "readonly")
         def finish():
             deadline = time.monotonic()+10
             while ui.busy and time.monotonic()<deadline:
@@ -327,11 +334,40 @@ class OrganizerTests(unittest.TestCase):
         finish()
         ui.select_page(True)
         self.assertFalse(ui.chosen())
+        # A sparse first page, a new page, and a round trip with fresh metadata.
+        for uid in range(3, 13):
+            self.boxes["imap.126.com"][uid] = attached("other.txt", b"demo")
+        ui.load()
+        finish()
+        self.assertFalse(ui.rows)
+        self.assertTrue(ui.back.instate(["disabled"]))
+        self.assertTrue(ui.more.instate(["!disabled"]))
+        ui.load(True)
+        finish()
+        self.assertEqual(len(ui.rows), 2)
+        self.assertTrue(ui.back.instate(["!disabled"]))
+        self.assertTrue(ui.more.instate(["disabled"]))
+        ui.select_page(True)
+        self.assertFalse(ui.chosen())
+        ui.kind.set("txt")
+        previous_connections = len(self.peers)
+        ui.load(previous=True)
+        self.assertEqual(len(self.peers), previous_connections)
+        ui.kind.set("csv")
+        ui.load(previous=True)
+        finish()
+        self.assertFalse(ui.rows)
+        self.assertEqual(ui.pages, [""])
         ui.since.set("2026-02-30")
         ui.load()
         finish()
         self.assertFalse(ui.rows)
         self.assertIsNone(ui.source)
+        self.assertFalse(ui.pages)
+        ui.detail.set("sensitive previous name")
+        ui.account.set(PRIMARY)
+        ui.account_changed()
+        self.assertNotIn("sensitive", ui.detail.get())
         self.defaults.assert_not_called()
 
 

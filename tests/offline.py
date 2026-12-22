@@ -85,7 +85,7 @@ def main():
         if sys.argv[1:] == ["organizer"]:
             import attachment_manager
 
-            attachment_manager.main()
+            attachment_manager.main(offline=True)
         elif sys.argv[1:] in (["organizer-sandbox"], ["organizer-check"]):
             import attachment_manager as organizer
 
