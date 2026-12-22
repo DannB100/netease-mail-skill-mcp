@@ -575,9 +575,51 @@ def download_attachment(ref, index, directory, folder="INBOX"):
     return {"folder": folder, **mail_incoming.save(part, root)}
 
 
-def _inventory(refs, folder, identity):
-    with inbox(account=identity, folder=folder) as (client, prefix, _):
-        return {"folder": folder, **mail_incoming.inventory(client, prefix, refs)}
+def search_attachments(
+    *, name="", kind="", min_kib=None, max_kib=None, sender="", subject="", unread=False,
+    since="", before="", limit=10, cursor="", folder="INBOX", account=None,
+    _expected=None, _include_source=False,
+):
+    """Search one page of message headers and named parts in one read-only IMAP session."""
+    if any(not isinstance(v, str) or len(v) > 256 for v in (name, kind, subject, sender)):
+        raise MailError("名称、类型、主题和发件人筛选词最多 256 字符。")
+    if not isinstance(unread, bool) or type(limit) is not int or not 1 <= limit <= 10:
+        raise MailError("unread 须为布尔值，每页可检查 1–10 封匹配邮件。")
+    if not isinstance(cursor, str) or len(cursor) > 64 or "-" in cursor:
+        raise MailError("请使用原附件搜索返回的翻页标识。")
+    if any(v is not None and (type(v) is not int or not 0 <= v <= 999999999) for v in (min_kib, max_kib)):
+        raise MailError("附件大小须为非负整数 KiB。")
+    if min_kib is not None and max_kib is not None and min_kib > max_kib:
+        raise MailError("最小附件大小不能超过最大值。")
+    key = name.strip().casefold()
+    fmt = kind.strip().casefold().removeprefix(".")
+    if (name and not key) or (kind and not re.fullmatch(r"[\w+.-]+(?:/[\w+.-]+)?", fmt)):
+        raise MailError("请指定有效附件名、单个扩展名或完整 MIME 类型，例如 pdf 或 application/pdf。")
+    mailbox_name(folder)
+    args = criteria(unread, since, before, False)
+    identity = attachment_account(account, _expected)
+    scope = ["attachments", key, fmt, min_kib, max_kib, account is not None]
+    with inbox(account=identity, folder=folder) as (client, prefix, total):
+        page = search_page(
+            client, prefix, total, args, sender, subject, limit, cursor, cursor_scope=scope,
+        )
+        messages = {msg["ref"]: msg for msg in page["messages"]}
+        listing = mail_incoming.inventory(client, prefix, list(messages))
+    rows = []
+    for item in listing["attachments"]:
+        if mail_incoming.matches(item, key, fmt, min_kib, max_kib):
+            msg = messages[item["ref"]]
+            rows.append({
+                **item, "sender": msg["from"], "subject": msg["subject"],
+                "received_at": msg.get("received_at") or "", "unread": msg["unread"],
+            })
+    return {
+        **({"account": identity[0]} if account is not None or _include_source else {}),
+        "folder": folder, "attachments": rows, "count": len(rows), "message_count": len(messages),
+        "scanned": page["scanned"], "missing": page["missing"], "next_cursor": page["next_cursor"],
+        "errors": listing["errors"], "failed": listing["failed"], "truncated_refs": listing["truncated_refs"],
+        "partial": bool(page["missing"] or listing["failed"] or listing["truncated_refs"]),
+    }
 
 
 def list_attachments(refs, folder="INBOX", *, account=None):
@@ -586,7 +628,9 @@ def list_attachments(refs, folder="INBOX", *, account=None):
         parse_ref(ref)
     mailbox_name(folder)
     identity = attachment_account(account)
-    return {**({"account": identity[0]} if account is not None else {}), **_inventory(refs, folder, identity)}
+    with inbox(account=identity, folder=folder) as (client, prefix, _):
+        listing = mail_incoming.inventory(client, prefix, refs)
+    return {**({"account": identity[0]} if account is not None else {}), "folder": folder, **listing}
 
 
 def download_attachments(selections, directory, folder="INBOX", *, account=None, _expected=None, _progress=None):
@@ -862,15 +906,23 @@ def main():
     sub.add_parser("folders", help="列出可用的文件夹").set_defaults(action=list_folders)
     s = sub.add_parser("search", help="按收件日期、发件人、主题筛选邮件头")
     s.set_defaults(action=search)
-    s.add_argument("--unread", action="store_true", help="只查未读")
+    files = sub.add_parser("search-attachments", help="按文件名、类型、大小和邮件头只读查找附件")
+    files.set_defaults(action=search_attachments)
+    files.add_argument("--name", default="", help="附件名包含的文字")
+    files.add_argument("--kind", default="", help="一个扩展名或完整 MIME 类型，例如 .pdf 或 text/csv")
+    files.add_argument("--min-kib", type=int, help="最小编码大小，含边界，单位 KiB")
+    files.add_argument("--max-kib", type=int, help="最大编码大小，含边界，单位 KiB")
+    files.add_argument("--limit", type=int, default=10, help="每页最多 1–10 封匹配邮件，默认 10")
+    for command in (s, files):
+        command.add_argument("--unread", action="store_true", help="只查未读")
+        command.add_argument("--since", default="", help="起始收件日期，含当天 YYYY-MM-DD")
+        command.add_argument("--before", default="", help="截止收件日期，不含当天 YYYY-MM-DD")
+        command.add_argument("--sender", default="", help="发件人名称或地址子串")
+        command.add_argument("--subject", default="", help="主题子串")
+        command.add_argument("--cursor", default="", help="上次同条件搜索的 next_cursor")
     s.add_argument("--flagged", action="store_true", help="只查标星邮件")
-    s.add_argument("--since", default="", help="起始收件日期，含当天 YYYY-MM-DD")
-    s.add_argument("--before", default="", help="截止收件日期，不含当天 YYYY-MM-DD")
-    s.add_argument("--sender", default="", help="发件人名称或地址子串")
     s.add_argument("--recipient", default="", help="收件人或抄送人名称、地址子串")
-    s.add_argument("--subject", default="", help="主题子串")
     s.add_argument("--body", default="", help="正文关键词，每页最多检查 20 封候选正文")
-    s.add_argument("--cursor", default="", help="上次搜索的 next_cursor")
     s.add_argument("--limit", type=int, default=10, help="默认账号 1–50 封，指定账号时每账号 1–10 封")
     r = sub.add_parser("read", help="读取单封邮件的正文和附件名")
     r.set_defaults(action=read)
@@ -919,9 +971,9 @@ def main():
     collect.set_defaults(action=download_attachments)
     collect.add_argument("selections", nargs="+", help="清单返回的 1–10 个 selection")
     collect.add_argument("--directory", required=True, help="已有专用目录的绝对路径")
-    for command in (extract, inventory, collect):
+    for command in (extract, inventory, collect, files):
         command.add_argument("--account", default=None, help="原搜索结果的已保存邮箱；不改变默认账号")
-    for command in (s, r, batch, d, extract, download, inventory, collect):
+    for command in (s, r, batch, d, extract, download, inventory, collect, files):
         command.add_argument("--folder", default="INBOX", help="使用 folders 返回的名称，默认 INBOX")
     params = vars(parser.parse_args())
     if "accounts" in params or "all_accounts" in params:

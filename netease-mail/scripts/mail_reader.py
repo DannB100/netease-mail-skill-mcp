@@ -165,12 +165,18 @@ def match_excerpt(text, needle):
 
 
 def search_page(
-    client, prefix, total, args, sender, subject, limit, cursor, recipient="", show_to=False, body=""
+    client, prefix, total, args, sender, subject, limit, cursor, recipient="", show_to=False, body="",
+    *, cursor_scope=None,
 ):
     """Bound SEARCH replies by sequence range and guard against page drift with UIDs."""
     sender, subject, recipient = sender.casefold(), subject.casefold(), recipient.casefold()
     needle = " ".join(body.split()).casefold()
     filters = [prefix, args, sender, subject, recipient]
+    if cursor_scope is not None:
+        # A legacy bare ref has no filter binding. Never accept it in new workflows.
+        if "-" in cursor:
+            raise MailError("请使用原筛选条件下返回的翻页标识。")
+        filters.append(cursor_scope)
     if needle:
         filters.append(needle)
         if "-" in cursor:

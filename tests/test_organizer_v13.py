@@ -59,6 +59,91 @@ class OrganizerTests(unittest.TestCase):
     def scan(self, **kwargs):
         return ui_mod.scan("", "", False, kwargs.pop("cursor", ""), account=SECONDARY, **kwargs)
 
+    def test_attachment_search_one_login_per_page_and_no_body_fetch(self):
+        page = mail.search_attachments(
+            account=SECONDARY, name="课程", kind=".CSV", unread=True,
+            sender="张三", subject="合同", since="2026-09-02", before="2026-09-03", max_kib=1,
+        )
+        self.assertEqual((page["account"], page["folder"], page["count"]), (SECONDARY, "INBOX", 1))
+        self.assertEqual((page["scanned"], page["message_count"], page["partial"]), (1, 1, False))
+        self.assertEqual(len(self.peers), 1)
+        self.assertEqual(self.peers[0][1].requests, [])
+        row, = page["attachments"]
+        self.assertEqual(row["name"], "课程.CSV")
+        self.assertEqual(row["sender"], "张三 <test@example.org>")
+        self.assertNotIn("body", row)
+        self.assertNotIn("text", row)
+        ui = self.scan(kind="csv")
+        self.assertEqual(len(self.peers), 2)
+        self.assertEqual(ui["rows"], page["attachments"])
+        self.assertFalse(list(self.dest.iterdir()))
+        self.defaults.assert_not_called()
+        result = mail.download_attachments([row["selection"]], self.dest, account=SECONDARY)
+        self.assertEqual(Path(result["results"][0]["saved_as"]).read_text("utf8"), "课程,周三")
+
+    def test_sparse_search_cursor_scope_and_missing_parts(self):
+        box = self.boxes["imap.126.com"]
+        box[2] = attached("ignore.txt", b"data")
+        criteria = dict(account=SECONDARY, kind="csv", limit=1)
+        first = mail.search_attachments(**criteria)
+        cursor = first["next_cursor"]
+        self.assertTrue(cursor)
+        self.assertEqual(first["count"], 0)
+        self.assertFalse(first["partial"])
+        for change in (
+            {"kind": "txt"}, {"name": "课程"}, {"min_kib": 1}, {"max_kib": 5},
+            {"folder": "已发送"}, {"account": PRIMARY}, {"subject": "合同"}, {"unread": True},
+        ):
+            result = mail.run(mail.search_attachments, cursor=cursor, **{**criteria, **change})
+            self.assertFalse(result["ok"], change)
+            self.assertFalse(any(cmd.startswith(b"UID FETCH") for cmd in self.peers[-1][1].commands))
+        second = mail.search_attachments(**criteria, cursor=cursor)
+        self.assertEqual(second["attachments"][0]["name"], "课程.CSV")
+        self.assertIsNone(second["next_cursor"])
+        self.assertFalse(mail.run(mail.search_attachments, **criteria,
+                                  cursor=second["attachments"][0]["ref"])["ok"])
+        box[2].structure = b"NIL"
+        incomplete = mail.search_attachments(account=SECONDARY)
+        self.assertTrue(incomplete["partial"])
+        self.assertEqual((incomplete["failed"], incomplete["count"]), (1, 1))
+        self.assertTrue(all(not client.requests for _, client in self.peers))
+
+    def test_invalid_filters_never_read_accounts_and_default_stays_private(self):
+        for options in (
+            {"kind": "."}, {"kind": "pdf,txt"}, {"name": "  "}, {"unread": 1},
+            {"min_kib": True}, {"max_kib": -1}, {"limit": 11}, {"limit": False}, {"cursor": []},
+        ):
+            result = mail.run(mail.search_attachments, **options)
+            self.assertFalse(result["ok"], options)
+        self.defaults.assert_not_called()
+        self.summaries.assert_not_called()
+        self.assertFalse(self.peers)
+        page = mail.search_attachments(name="无匹配附件")
+        self.assertNotIn("account", page)
+        self.assertNotIn(PRIMARY, str(page))
+        self.assertNotIn("主账号.txt", str(page))
+        no_headers = mail.search_attachments(subject="没有此主题")
+        self.assertEqual(no_headers["message_count"], 0)
+        self.assertFalse(any(b"BODYSTRUCTURE" in cmd for cmd in self.peers[-1][1].commands))
+
+    def test_truncated_and_misleading_names_never_offer_extra_selections(self):
+        box = self.boxes["imap.126.com"]
+        msg = box[1]
+        before, after = msg.structure.split(b' "mixed"', 1)
+        extra = before[before.index(b'("application"'):]
+        msg.structure = before + extra * 50 + b' "mixed"' + after
+        page = mail.search_attachments(account=SECONDARY)
+        self.assertEqual(page["count"], 50)
+        self.assertEqual(page["truncated_refs"], [page["attachments"][0]["ref"]])
+        self.assertTrue(page["partial"])
+        for name in ("a" * 252 + ".txt.exe", "file\r\nname.txt"):
+            box[1] = attached(name, b"data")
+            row, = self.scan()["rows"]
+            self.assertIn("error", row)
+            self.assertNotIn("selection", row)
+            self.assertFalse(mail.run(mail.read_attachment, ref=row["ref"], index=1, account=SECONDARY)["ok"])
+        self.assertTrue(all(not client.requests for _, client in self.peers))
+
     def test_filters_dates_size_units_and_sparse_pages_do_not_fetch_contents(self):
         box = self.boxes["imap.126.com"]
         box[1] = attached("课程.CSV", b"x"*768)  # exactly 1 KiB encoded
@@ -264,9 +349,15 @@ class EntryPointTests(unittest.TestCase):
                 self.assertFalse({"send_mail","save_draft","preview_mail"} & tools.keys())
                 self.assertTrue(tools["list_account_attachments"].annotations.readOnlyHint)
                 self.assertTrue(tools["read_account_attachment"].annotations.readOnlyHint)
+                self.assertTrue(tools["search_attachments"].annotations.readOnlyHint)
+                direct = await call("search_attachments", account=SECONDARY, kind="text/csv", max_kib=1)
+                self.assertEqual(direct["count"], 1)
+                self.assertEqual(direct["account"], SECONDARY)
+                self.assertNotIn("模拟教室", str(direct))
                 q = await call("search_accounts", accounts=[SECONDARY], subject="课程")
                 msg = q["messages"][0]
                 row = (await call("list_account_attachments", account=msg["account"], refs=[msg["ref"]]))["attachments"][0]
+                self.assertEqual(row["selection"], direct["attachments"][0]["selection"])
                 r = await call("read_account_attachment", account=SECONDARY, ref=msg["ref"], index=row["index"])
                 self.assertIn("模拟教室",r["text"])
                 invalid = await session.call_tool("read_account_attachment", {"account":SECONDARY,"ref":msg["ref"],"index":True})
@@ -336,5 +427,8 @@ class EntryPointTests(unittest.TestCase):
         q = run("search","--account",SECONDARY,"--subject","课程")
         ref = q["messages"][0]["ref"]
         row = run("list-attachments",ref,"--account",SECONDARY)["attachments"][0]
+        direct = run("search-attachments", "--account", SECONDARY, "--kind", "csv", "--name", "课程",
+                     "--max-kib", "1", "--since", "2026-09-03", "--before", "2026-09-04")
+        self.assertEqual(row["selection"], direct["attachments"][0]["selection"])
         self.assertEqual(row["name"], "课程安排.csv")
         self.assertIn("模拟教室",run("read-attachment",ref,"1","--account",SECONDARY)["text"])

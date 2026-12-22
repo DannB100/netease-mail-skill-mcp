@@ -3,7 +3,6 @@
 import re
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, font, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -19,41 +18,21 @@ def _kib(value):
         return None
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,9}", value):
         raise mail.MailError("大小用非负整数 KiB 表示；不限时留空。")
-    return int(value) * 1024
+    return int(value)
 
 
 def scan(subject, sender, unread, cursor, *, account=None, expected=None, name="", kind="",
          since="", before="", min_kib="", max_kib=""):
-    """One bounded header page, then structures only. Local part filters never scan ahead."""
-    if any(not isinstance(v, str) or len(v) > 256 for v in (name, kind, subject, sender)):
-        raise mail.MailError("名称、类型、主题和发件人筛选词最多 256 字符。")
-    low, high = _kib(min_kib), _kib(max_kib)
-    if low is not None and high is not None and low > high:
-        raise mail.MailError("最小附件大小不能超过最大值。")
-    mail.criteria(unread, since, before, False)
-    identity = mail.attachment_account(account, expected)
-    page = mail.search(subject=subject, sender=sender, unread=unread, cursor=cursor, limit=10,
-                       since=since, before=before, _account=identity)
-    messages = {msg["ref"]: msg for msg in page["messages"]}
-    rows = []
-    missing = page["missing"]
-    key, fmt = name.casefold(), kind.casefold().lstrip(".")
-    if messages:
-        listing = mail._inventory(list(messages), "INBOX", identity)
-        missing += listing["failed"]
-        for item in listing["attachments"]:
-            n = item["encoded_bytes"]
-            if key not in item["name"].casefold():
-                continue
-            if fmt and fmt not in (Path(item["name"]).suffix.casefold().lstrip("."), item["content_type"].casefold()):
-                continue
-            if low is not None and (n is None or n < low) or high is not None and (n is None or n > high):
-                continue
-            msg = messages[item["ref"]]
-            rows.append({**item, "subject": msg["subject"], "sender": msg["from"],
-                         "received_at": msg.get("received_at") or ""})
-    return {"rows": rows, "count": len(messages), "missing": missing,
-            "next": page["next_cursor"], "account": identity[0]}
+    page = mail.search_attachments(
+        name=name, kind=kind, min_kib=_kib(min_kib), max_kib=_kib(max_kib),
+        subject=subject, sender=sender, unread=unread, cursor=cursor, since=since, before=before,
+        account=account, _expected=expected, _include_source=True,
+    )
+    return {
+        "rows": page["attachments"], "count": page["message_count"],
+        "missing": page["missing"] + page["failed"], "truncated": len(page["truncated_refs"]),
+        "next": page["next_cursor"], "account": page["account"],
+    }
 
 
 def size(value):
@@ -290,6 +269,8 @@ class Organizer:
             self.status.set(f"{self.source} · 本页 {result['count']} 封 · 匹配 {len(self.rows)} 个附件 · 缺失 {result['missing']} 封")
             self.detail.set("单击行查看详情或勾选；无需下载即可查看清单。" if self.rows else
                             "本页无匹配附件，不代表整个邮箱没有。若有下一页，可继续查询。")
+            if result["truncated"]:
+                self.detail.set(f"有 {result['truncated']} 封邮件附件超过 50 个，仅筛选每封的前 50 个。")
         def invalidate(_result):
             self.cursor = self.source = None
             self.filters.clear()

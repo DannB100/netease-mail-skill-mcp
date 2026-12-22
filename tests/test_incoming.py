@@ -338,6 +338,11 @@ class IncomingTests(unittest.TestCase):
                 await session.initialize()
                 names = {t.name for t in (await session.list_tools()).tools}
                 self.assertIn("list_attachments", names)
+                self.assertIn("search_attachments", names)
+                denied = await session.call_tool("search_attachments", {"account": "demo@126.com"})
+                error = json.loads(denied.content[0].text)
+                self.assertFalse(error["ok"])
+                self.assertIn("--enable-multi-account", error["error"])
                 self.assertFalse({"download_attachments", "save_draft", "send_mail", "search_accounts"} & names)
 
         asyncio.run(exercise())
